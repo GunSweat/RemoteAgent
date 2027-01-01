@@ -64,11 +64,31 @@ Scan the code with the app. It works once and for five minutes.
 
 **Claude Code modes:** every Claude Code chat has a **Mode** button (Ask first, Accept edits, Plan, Auto, Don't ask, Bypass permissions). In Auto it works without asking for each step. A chat that runs in a terminal gets its mode there, with Shift+Tab.
 
+## A server for your chats
+
+Instead of your own computer, a server can do the work: Claude Code runs there, and your phone and PCs
+connect to it. With Docker:
+
+```sh
+git clone https://github.com/GunSweat/RemoteAgent.git && cd RemoteAgent
+docker compose up -d --build
+docker compose exec remoteagent claude          # once: log in with /login, then /exit
+docker compose exec remoteagent remoteagent pair
+```
+
+Run `pair` once for each phone or PC. No port has to be opened. New chats can start in `/workspace`
+and in every folder in it, so put your projects there (`docker compose cp`, `git clone`, or mount a
+folder, see [compose.yaml](compose.yaml)). To update, pull and run `docker compose up -d --build` again.
+
+Instead of logging in you can set `ANTHROPIC_API_KEY`, or `CLAUDE_CODE_OAUTH_TOKEN` from
+`claude setup-token`. Without Docker, `remoteagent host claude --workspace <folder>` does the same.
+
 ## Commands
 
 | Command                   | What it does                                            |
 | ------------------------- | ------------------------------------------------------- |
 | `remoteagent`             | Runs the program                                        |
+| `remoteagent host claude` | Runs it as a server for your chats                      |
 | `remoteagent stop`        | Stops it again, from any terminal                       |
 | `remoteagent pair`        | Shows a code for one phone                              |
 | `remoteagent status`      | Shows what is connected                                 |

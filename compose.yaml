@@ -1,0 +1,23 @@
+services:
+  remoteagent:
+    build: .
+    image: remoteagent
+    hostname: remoteagent
+    # Cleans up the processes Claude Code leaves behind.
+    init: true
+    restart: unless-stopped
+    # No ports: phones reach the server through OpenTunnel.
+    environment:
+      # Only needed if you do not log in with `docker compose exec remoteagent claude`.
+      - ANTHROPIC_API_KEY
+      - CLAUDE_CODE_OAUTH_TOKEN
+    volumes:
+      # Login, chats and paired phones.
+      - home:/home/node
+      # Your projects. To use a folder of the host instead, write ./projects:/workspace and make
+      # sure the user with the ID 1000 may write into it.
+      - workspace:/workspace
+
+volumes:
+  home:
+  workspace:
