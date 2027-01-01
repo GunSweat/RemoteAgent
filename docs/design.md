@@ -33,6 +33,11 @@ Additions to OpenCode's interface:
 - **Open chats:** two programs must not write into one chat. The hub sees in `~/.claude/sessions` which
   chats are open and refuses to start a second one. `remoteagent claude` adds a channel, a small MCP
   server that hands messages from the phone to the running Claude Code.
+- **Add-on:** `addon.rs` is a plugin with hooks, for terminals started as plain `claude`. A background
+  hook with `asyncRewake` waits for a message and wakes Claude Code with it. The `PermissionRequest`
+  hook runs next to the terminal's own question.
+- **Server:** `remoteagent host claude` is the same program with a workspace folder, whose
+  subfolders are offered as projects.
 
 ## Adding an agent
 

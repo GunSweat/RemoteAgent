@@ -189,8 +189,9 @@ impl Chat {
                 "id": row["uuid"], "type": "compaction", "status": "completed", "summary": words, "time": { "created": time, "completed": time },
             }));
         }
-        // Messages from the phone come in through the channel and carry their own ID.
-        if let Some((id, words)) = from_channel(&words) {
+        // Messages from the phone come in through the channel or the add-on and carry their own ID.
+        let woken = row["origin"]["kind"] == "task-notification";
+        if let Some((id, words)) = from_channel(&words).or_else(|| from_hook(&words).filter(|_| woken)) {
             return self.person(id, words, files, time);
         }
         if row["isMeta"] == true || row["origin"]["kind"].as_str().is_some_and(|k| k != "human") {
@@ -224,7 +225,8 @@ impl Chat {
             Value::Array(blocks) => blocks.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
             _ => return false,
         };
-        if let Some((id, words)) = from_channel(&words) {
+        let woken = a["commandMode"] == "task-notification";
+        if let Some((id, words)) = from_channel(&words).or_else(|| from_hook(&words).filter(|_| woken)) {
             return self.person(id, words, Vec::new(), time);
         }
         if a["commandMode"] != "prompt" || a["isMeta"] == true || a["origin"]["kind"].as_str().is_some_and(|k| k != "human") {
@@ -343,6 +345,18 @@ fn typed(raw: &str) -> Option<String> {
         return None;
     }
     Some(s.to_string())
+}
+
+/// A message the add-on woke Claude with. Claude Code stores it as a note about a hook.
+fn from_hook(raw: &str) -> Option<(&str, String)> {
+    if !raw.contains("hook blocking error") {
+        return None;
+    }
+    let start = raw.find("<remoteagent id=\"")?;
+    let tag_end = start + raw[start..].find('>')?;
+    let id = between(&raw[start..tag_end], "id=\"", "\"")?;
+    let body = &raw[tag_end + 1..];
+    Some((id, body[..body.rfind("</remoteagent>")?].trim().to_string()))
 }
 
 fn from_channel(raw: &str) -> Option<(&str, String)> {

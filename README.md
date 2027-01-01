@@ -64,6 +64,20 @@ Scan the code with the app. It works once and for five minutes.
 
 **Claude Code modes:** every Claude Code chat has a **Mode** button (Ask first, Accept edits, Plan, Auto, Don't ask, Bypass permissions). In Auto it works without asking for each step. A chat that runs in a terminal gets its mode there, with Shift+Tab.
 
+## The Claude Code add-on
+
+```sh
+remoteagent addon install
+```
+
+After this, a normal `claude` terminal works with the app too, without `remoteagent claude`:
+
+- You can write into it from your phone or PC app, also while it is idle.
+- Its permission questions show up there as well. Whoever answers first wins.
+
+It is a small Claude Code plugin with hooks, and takes effect in terminals started afterwards. It stays
+silent while RemoteAgent is not running. `remoteagent addon remove` takes it out again.
+
 ## A server for your chats
 
 Instead of your own computer, a server can do the work: Claude Code runs there, and your phone and PCs
@@ -88,6 +102,7 @@ Instead of logging in you can set `ANTHROPIC_API_KEY`, or `CLAUDE_CODE_OAUTH_TOK
 | Command                   | What it does                                            |
 | ------------------------- | ------------------------------------------------------- |
 | `remoteagent`             | Runs the program                                        |
+| `remoteagent addon install` | Adds the add-on to Claude Code                        |
 | `remoteagent host claude` | Runs it as a server for your chats                      |
 | `remoteagent stop`        | Stops it again, from any terminal                       |
 | `remoteagent pair`        | Shows a code for one phone                              |

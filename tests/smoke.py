@@ -176,12 +176,56 @@ try:
     check("phone writes into it", call("POST", f"/api/session/{chat}/prompt", {"text": "from the phone"})[0] == 200)
     check("message arrives", json.loads(channel.stdout.readline())["params"]["content"] == "from the phone")
 
+    # The add-on: its hooks in a normal terminal. This script plays Claude Code again.
+    channel.kill()
+    channel.wait()
+    check("read only without both", wait(lambda: not call("GET", f"/api/session/{chat}")[1]["data"]["writable"]))
+
+    def hook(kind, **data):
+        started = subprocess.Popen([program, "hook", kind], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True, encoding="utf-8")
+        children.append(started)
+        started.stdin.write(json.dumps({"session_id": chat.removeprefix("claude_"), **data}))
+        started.stdin.close()
+        return started
+
+    waiting = hook("wait")
+    check("add-on makes it writable", wait(lambda: call("GET", f"/api/session/{chat}")[1]["data"]["writable"]))
+    status, woke = call("POST", f"/api/session/{chat}/prompt", {"text": "wake up ä\nsecond line"})
+    check("phone wakes the terminal", status == 200 and waiting.wait(5) == 2, waiting.returncode)
+    told = waiting.stderr.read()
+    check("with the message", "wake up ä\nsecond line" in told and woke["data"]["id"] in told, told)
+    # Sent while Claude is busy: it waits for the next hook.
+    check("kept while busy", call("POST", f"/api/session/{chat}/prompt", {"text": "later"})[0] == 200)
+    waiting = hook("wait")
+    check("delivered then", waiting.wait(5) == 2 and "later" in waiting.stderr.read())
+    first = hook("wait")
+    time.sleep(0.5)
+    second = hook("wait")
+    check("only one hook waits", first.wait(5) == 0 and second.poll() is None)
+
+    with open(folder, "a", encoding="utf-8") as file:
+        said = "<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command \"x\": " + told + "\n</system-reminder>"
+        file.write(json.dumps({"type": "user", "uuid": "w", "timestamp": "2027-01-02T00:00:00.000Z", "origin": {"kind": "task-notification"}, "message": {"role": "user", "content": said}}) + "\n")
+    check("shown as the phone's message", wait(lambda: [m for m in call("GET", f"/api/session/{chat}/message?limit=5")[1]["data"] if m["id"] == woke["data"]["id"] and m["text"] == "wake up ä\nsecond line"]),
+          call("GET", f"/api/session/{chat}/message?limit=3")[1]["data"])
+
+    for decision, behavior in (("once", "allow"), ("reject", "deny")):
+        events.clear()
+        asking = hook("ask", tool_name="Bash", tool_input={"command": "ls", "description": "Lists"})
+        asked = wait(lambda: event("permission.asked"))
+        check("terminal question on the phone", asked and asked["data"]["resources"] == ["ls"], asked)
+        call("POST", f"/api/session/{chat}/permission/{asked['data']['id']}/reply", {"decision": decision})
+        check("phone decides " + behavior, asking.wait(5) == 0 and json.loads(asking.stdout.read())["hookSpecificOutput"]["decision"]["behavior"] == behavior)
+
     for line in cli("devices").stdout.splitlines():
         cli("remove", line.split()[0])
     check("removed phone is out", call("GET", "/api/info")[0] == 401)
     check("its live stream ends", wait(lambda: event("end"), 8))
     check("stop", "is stopped" in cli("stop").stdout and wait(lambda: hub.poll() is not None, 5) and hub.returncode == 0, hub.returncode)
     check("stop twice", "is not running" in cli("stop").stdout)
+    quiet = subprocess.run([program, "hook", "ask"], env=env, input='{"session_id":"x"}', capture_output=True, text=True, timeout=10)
+    check("hooks are silent without it", quiet.returncode == 0 and quiet.stdout == "", quiet)
 
     # A central server: projects are there before any chat, and it shows its first code itself.
     workspace = tempfile.mkdtemp()

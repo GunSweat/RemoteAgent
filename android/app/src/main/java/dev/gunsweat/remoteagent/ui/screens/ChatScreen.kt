@@ -356,7 +356,7 @@ fun ChatScreen(
                         Column {
                             Text("Open in a terminal, read only", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "Close it there to write here, or start it with “remoteagent claude” next time.",
+                                "Close it there to write here. With “remoteagent addon install” you can write into terminals.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = scheme.onSurfaceVariant,
                             )

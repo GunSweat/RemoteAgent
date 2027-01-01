@@ -58,6 +58,11 @@ async fn answer(stream: Local, hub: Arc<Hub>) -> Result<()> {
             let pid = command["pid"].as_u64().context("no pid")? as u32;
             return hub.claude.clone().channel(pid, read, write).await;
         }
+        Some("hook_wait") => {
+            let session = command["session"].as_str().context("no session")?;
+            return hub.claude.clone().wait(session, command["cwd"].as_str(), read, write).await;
+        }
+        Some("hook_ask") => return hub.claude.clone().ask(&command, read, write).await,
         Some("pair") => match hub.address.borrow().clone() {
             Some(address) => json!({ "link": format!("{address}/auth/connect/{}", hub.auth.new_code()) }),
             None => json!({ "error": "the tunnel is not ready yet, try again in a few seconds" }),

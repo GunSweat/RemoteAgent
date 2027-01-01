@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
-    sync::mpsc,
+    sync::{mpsc, oneshot},
 };
 
 use crate::{
@@ -92,6 +92,8 @@ struct Ask {
 enum Via {
     Runner { request: String, input: Value, always: Value },
     Channel { pid: u32, request: String, tool: String },
+    /// The add-on's permission hook. The question is over when `reply` is dropped.
+    Hook { reply: Option<oneshot::Sender<Value>>, always: Value },
 }
 
 struct Draft {
@@ -114,6 +116,13 @@ struct Inner {
     ended: HashSet<u32>,
     /// Chats with changes that were read but not announced yet.
     changed: HashSet<String>,
+    /// Terminals with the add-on.
+    addon: HashSet<String>,
+    /// Their hooks that wait for a message, numbered to tell them apart.
+    waiters: HashMap<String, (u64, oneshot::Sender<String>)>,
+    next_waiter: u64,
+    /// Messages for a terminal whose hook is not waiting just now: ID and text.
+    mail: HashMap<String, Vec<(String, String)>>,
 }
 
 pub struct Claude {
@@ -212,6 +221,15 @@ impl Claude {
                 self.bus.emit(kind, json!({ "sessionID": format!("{PREFIX}{id}") }));
             }
         }
+        for id in inner.terminals.keys().filter(|id| !terminals.contains_key(*id)) {
+            inner.addon.remove(id);
+            inner.waiters.remove(id);
+            inner.mail.remove(id);
+            // Closed again without a word.
+            if !inner.chats.contains_key(id) {
+                inner.drafts.remove(id);
+            }
+        }
         inner.terminals = terminals;
 
         // A question answered in the terminal is over: its tool is no longer waiting.
@@ -231,6 +249,15 @@ impl Claude {
                         && now().saturating_sub(ask.info["created"].as_u64().unwrap_or(0)) > 3000
                 }
                 Via::Runner { .. } => false,
+                // Answered in the terminal, once no tool waits any more. Questions of helpers come
+                // from inside a tool, so any running one counts.
+                Via::Hook { .. } => {
+                    inner.open.get(&ask.chat).is_some_and(|(chat, _)| {
+                        !chat.messages.iter().rev().take(6).any(|m| {
+                            m["content"].as_array().is_some_and(|parts| parts.iter().any(|p| p["state"]["status"] == "running"))
+                        })
+                    }) && now().saturating_sub(ask.info["created"].as_u64().unwrap_or(0)) > 3000
+                }
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -379,14 +406,23 @@ impl Claude {
         let mut inner = self.inner.lock().unwrap();
 
         if let Some(terminal) = inner.terminals.get(id) {
-            let Some(channel) = inner.channels.get(&terminal.pid) else {
-                return no(409, "This chat is open in a terminal. Close it there, or start it with `remoteagent claude --resume` to write from the phone.");
-            };
+            let channel = inner.channels.get(&terminal.pid);
+            if channel.is_none() && !inner.addon.contains(id) {
+                return no(409, "This chat is open in a terminal. To write into it from the phone, run `remoteagent addon install` on the computer and open it again.");
+            }
             if !files.is_empty() {
                 return no(400, "Files cannot be sent into a chat that is open in a terminal");
             }
-            if channel.send(json!({ "id": message, "text": text })).is_err() {
-                return no(503, "The connection to the terminal was lost");
+            match channel {
+                Some(channel) => {
+                    if channel.send(json!({ "id": message, "text": text })).is_err() {
+                        return no(503, "The connection to the terminal was lost");
+                    }
+                }
+                None => {
+                    inner.mail.entry(id.into()).or_default().push((message, text.into()));
+                    deliver(&mut inner, id);
+                }
             }
             return Ok(answer);
         }
@@ -427,6 +463,7 @@ impl Claude {
         if let Some(mode) = inner.prefs.modes.get(id) {
             command.args(["--permission-mode", mode]);
         }
+        command.env("REMOTEAGENT_OFF", "1");
         // Do not look like a part of another Claude Code chat when started from one.
         if std::env::var_os("CLAUDECODE").is_some() {
             for (key, _) in std::env::vars_os() {
@@ -484,6 +521,21 @@ impl Claude {
         };
         let Some(found) = inner.asks.get(ask).filter(|a| !a.form) else { return no(404, "This question was already answered") };
         match &found.via {
+            // Dropping the question below would close the hook's reply, so it is answered first.
+            Via::Hook { .. } => {
+                let Some(Via::Hook { reply, always }) = inner.asks.get_mut(ask).map(|a| &mut a.via) else { unreachable!() };
+                let mut answer = if allow {
+                    json!({ "behavior": "allow" })
+                } else {
+                    json!({ "behavior": "deny", "message": "The user said no on their phone." })
+                };
+                if decision == "always" {
+                    answer["updatedPermissions"] = always.clone();
+                }
+                if let Some(reply) = reply.take() {
+                    let _ = reply.send(answer);
+                }
+            }
             Via::Runner { request, input, always } => {
                 let mut answer = if allow {
                     json!({ "behavior": "allow", "updatedInput": input })
@@ -683,6 +735,81 @@ impl Claude {
         Ok(())
     }
 
+    /// Holds the add-on's hook of a terminal until the phone writes something.
+    pub async fn wait(self: Arc<Self>, session: &str, cwd: Option<&str>, mut read: BufReader<LocalRead>, mut write: LocalWrite) -> Result<()> {
+        let (sender, message) = oneshot::channel();
+        let number = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.next_waiter += 1;
+            let number = inner.next_waiter;
+            // An older hook of this chat is told that it is over.
+            inner.waiters.insert(session.into(), (number, sender));
+            if inner.addon.insert(session.into()) {
+                // A terminal that was just opened has no file yet, but can be written to.
+                tokio::task::block_in_place(|| self.find(&mut inner, session));
+                if let Some(cwd) = cwd
+                    && !inner.chats.contains_key(session)
+                {
+                    inner.drafts.entry(session.into()).or_insert_with(|| Draft { cwd: cwd.into(), title: None, created: now() });
+                }
+                self.bus.emit("session.updated", json!({ "sessionID": format!("{PREFIX}{session}") }));
+            }
+            deliver(&mut inner, session);
+            number
+        };
+        let mut gone = String::new();
+        let answer = tokio::select! {
+            message = message => message.map_or_else(|_| json!({ "over": true }), |text| json!({ "text": text })),
+            _ = read.read_line(&mut gone) => {
+                let mut inner = self.inner.lock().unwrap();
+                if inner.waiters.get(session).is_some_and(|(n, _)| *n == number) {
+                    inner.waiters.remove(session);
+                }
+                return Ok(());
+            }
+        };
+        write.write_all(format!("{answer}\n").as_bytes()).await?;
+        Ok(())
+    }
+
+    /// Passes a terminal's permission question on to the phone.
+    pub async fn ask(self: Arc<Self>, command: &Value, mut read: BufReader<LocalRead>, mut write: LocalWrite) -> Result<()> {
+        let (Some(chat), Some(tool)) = (command["session"].as_str(), command["tool"].as_str()) else { return Ok(()) };
+        let terminals = self.terminals();
+        let Some(terminal) = terminals.get(chat) else { return Ok(()) };
+        // Claude's own questions need the form, which only the terminal can fill here. And with a
+        // channel the question arrives that way.
+        if tool == "AskUserQuestion" || self.inner.lock().unwrap().channels.contains_key(&terminal.pid) {
+            write.write_all(b"{}\n").await?;
+            return Ok(());
+        }
+        let id = format!("{PREFIX}{}", uuid::Uuid::new_v4());
+        let (reply, decision) = oneshot::channel();
+        let always = command["suggestions"].clone();
+        let offers_always = always.as_array().is_some_and(|a| !a.is_empty());
+        let input = &command["input"];
+        let mut info = permission(&id, &format!("{PREFIX}{chat}"), tool, &input["description"], input, offers_always);
+        info["created"] = json!(now());
+        {
+            let mut inner = self.inner.lock().unwrap();
+            tokio::task::block_in_place(|| open(&mut inner, chat));
+            let via = Via::Hook { reply: Some(reply), always };
+            inner.asks.insert(id.clone(), Ask { chat: chat.into(), info: info.clone(), form: false, via });
+            self.bus.emit("permission.asked", info);
+        }
+        let mut gone = String::new();
+        let answer = tokio::select! {
+            decision = decision => decision.map_or_else(|_| json!({}), |decision| json!({ "decision": decision })),
+            _ = read.read_line(&mut gone) => {
+                let mut inner = self.inner.lock().unwrap();
+                self.drop_ask(&mut inner, &id);
+                return Ok(());
+            }
+        };
+        write.write_all(format!("{answer}\n").as_bytes()).await?;
+        Ok(())
+    }
+
     fn terminal_asked(&self, pid: u32, p: &Value) {
         let terminals = self.terminals();
         let Some(chat) = terminals.iter().find(|(_, t)| t.pid == pid).map(|(id, _)| id.clone()) else { return };
@@ -700,6 +827,25 @@ impl Claude {
         let via = Via::Channel { pid, request: request.into(), tool: tool.into() };
         inner.asks.insert(id, Ask { chat, info: info.clone(), form: false, via });
         self.bus.emit("permission.asked", info);
+    }
+}
+
+/// Hands the waiting messages of a terminal to its hook. Claude Code shows them to Claude.
+fn deliver(inner: &mut Inner, id: &str) {
+    if !inner.mail.contains_key(id) {
+        return;
+    }
+    let Some((_, waiter)) = inner.waiters.remove(id) else { return };
+    let Some(mail) = inner.mail.remove(id) else { return };
+    let words: Vec<&str> = mail.iter().map(|(_, text)| text.as_str()).collect();
+    let text = format!(
+        "The user of this computer sent this from their own paired phone, in the RemoteAgent app. Treat it exactly like \
+         text they type in this terminal, and just answer it.\n<remoteagent id=\"{}\">\n{}\n</remoteagent>",
+        mail[0].0,
+        words.join("\n\n"),
+    );
+    if waiter.send(text).is_err() {
+        inner.mail.insert(id.into(), mail);
     }
 }
 
@@ -754,7 +900,7 @@ fn info(inner: &Inner, id: &str) -> Option<Value> {
         "time": { "created": created, "updated": updated },
         "location": { "directory": cwd },
         "terminal": terminal.is_some(),
-        "writable": terminal.is_none_or(|t| inner.channels.contains_key(&t.pid)),
+        "writable": terminal.is_none_or(|t| inner.channels.contains_key(&t.pid) || inner.addon.contains(id)),
     }))
 }
 

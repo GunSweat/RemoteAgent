@@ -1,5 +1,6 @@
 //! RemoteAgent: the chats of your coding agents, on your phone.
 
+mod addon;
 mod auth;
 mod channel;
 mod claude;
@@ -70,6 +71,17 @@ enum Command {
     Claude {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+    /// The add-on for Claude Code: use normal `claude` terminals from the phone
+    Addon {
+        #[arg(value_parser = ["install", "remove", "files"])]
+        action: String,
+    },
+    /// What the add-on's hooks run
+    #[command(hide = true)]
+    Hook {
+        #[arg(value_parser = ["wait", "ask"])]
+        kind: String,
     },
     /// The connection between Claude Code and RemoteAgent, started by Claude Code
     #[command(hide = true)]
@@ -191,6 +203,12 @@ async fn main() -> Result<()> {
         }
         Command::Claude { args } => channel::start_claude(args),
         Command::ClaudeChannel => channel::serve().await,
+        Command::Addon { action } => match action.as_str() {
+            "install" => addon::install(),
+            "remove" => addon::remove(),
+            _ => addon::write().map(|folder| println!("{}", folder.display())),
+        },
+        Command::Hook { kind } => addon::hook(&kind).await,
     }
 }
 
