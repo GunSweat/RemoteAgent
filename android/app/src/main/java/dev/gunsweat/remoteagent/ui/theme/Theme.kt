@@ -1,8 +1,6 @@
 package dev.gunsweat.remoteagent.ui.theme
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
+import dev.gunsweat.remoteagent.platform.SystemBars
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -12,15 +10,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
-import androidx.core.view.WindowCompat
 import dev.gunsweat.remoteagent.data.ThemeMode
 
 private val DarkColors = darkColorScheme(
@@ -242,16 +237,7 @@ fun RemoteAgentTheme(themeMode: ThemeMode, content: @Composable () -> Unit) {
         ThemeMode.DARK -> true
         ThemeMode.LIGHT -> false
     }
-    val view = LocalView.current
-    if (!view.isInEditMode) {
-        SideEffect {
-            val window = view.context.findActivity()?.window ?: return@SideEffect
-            WindowCompat.getInsetsController(window, view).apply {
-                isAppearanceLightStatusBars = !dark
-                isAppearanceLightNavigationBars = !dark
-            }
-        }
-    }
+    SystemBars(dark)
     CompositionLocalProvider(LocalExtendedColors provides if (dark) DarkExtended else LightExtended) {
         MaterialTheme(
             colorScheme = if (dark) DarkColors else LightColors,
@@ -259,10 +245,4 @@ fun RemoteAgentTheme(themeMode: ThemeMode, content: @Composable () -> Unit) {
             content = content,
         )
     }
-}
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
 }

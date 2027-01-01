@@ -13,15 +13,6 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-enum class ThemeMode { SYSTEM, DARK, LIGHT }
-
-data class RecentConnection(
-    val baseUrl: String,
-    val label: String,
-    val token: String,
-    val lastUsed: Long,
-)
-
 @Serializable
 private data class StoredRecent(
     val baseUrl: String,

@@ -1,10 +1,8 @@
 package dev.gunsweat.remoteagent.ui
 
-import android.app.Application
-import android.net.Uri
-import android.provider.OpenableColumns
-import android.util.Base64
-import androidx.lifecycle.AndroidViewModel
+import dev.gunsweat.remoteagent.platform.PickedFile
+import androidx.lifecycle.ViewModel
+import java.util.Base64
 import androidx.lifecycle.viewModelScope
 import dev.gunsweat.remoteagent.data.ActiveSessionsResponse
 import dev.gunsweat.remoteagent.data.AgentInfo
@@ -65,8 +63,7 @@ import java.net.UnknownHostException
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLException
 
-class AppViewModel(application: Application) : AndroidViewModel(application) {
-    private val store = SecureStore(application)
+class AppViewModel(private val store: SecureStore) : ViewModel() {
     private val http = OpenCodeApi.defaultHttpClient()
     private val json = Json { ignoreUnknownKeys = true; isLenient = true; explicitNulls = false }
     private val noticeIds = AtomicLong(0)
@@ -1190,25 +1187,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // ------------------------------------------------------------------ attachments, theme, notices
 
-    fun readAttachment(uri: Uri, onResult: (Result<PromptAttachment>) -> Unit) {
+    fun readAttachment(file: PickedFile, onResult: (Result<PromptAttachment>) -> Unit) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val resolver = getApplication<Application>().contentResolver
-                    var name = "attachment"
-                    var size = -1L
-                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
-                        if (cursor.moveToFirst()) {
-                            val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                            val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
-                            if (nameIndex >= 0) name = cursor.getString(nameIndex) ?: name
-                            if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) size = cursor.getLong(sizeIndex)
-                        }
-                    }
+                    val size = file.size
                     if (size > OpenCodeApi.allowedUploadBytes()) {
                         throw IOException("Attachment is too large (max ${OpenCodeApi.allowedUploadBytes() / (1024 * 1024)} MB)")
                     }
-                    val bytes = resolver.openInputStream(uri)?.use { input ->
+                    val bytes = file.open()?.use { input ->
                         val out = java.io.ByteArrayOutputStream()
                         val buffer = ByteArray(16 * 1024)
                         var total = 0L
@@ -1223,9 +1210,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         out.toByteArray()
                     } ?: throw IOException("Couldn't read that file")
-                    val mime = resolver.getType(uri) ?: "application/octet-stream"
-                    val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                    PromptAttachment(dataUrl = "data:$mime;base64,$base64", name = name)
+                    val mime = file.mime
+                    val base64 = Base64.getEncoder().encodeToString(bytes)
+                    PromptAttachment(dataUrl = "data:$mime;base64,$base64", name = file.name)
                 }
             }
             onResult(result)

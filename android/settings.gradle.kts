@@ -21,3 +21,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "RemoteAgent"
 include(":app")
+include(":desktop")

@@ -1,6 +1,6 @@
 package dev.gunsweat.remoteagent.data
 
-import android.os.Build
+import dev.gunsweat.remoteagent.platform.deviceName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
@@ -352,7 +352,7 @@ class OpenCodeApi(
     // ---------------------------------------------------------------- pairing & realtime
 
     suspend fun redeemPairing(code: String): String {
-        val name = "${Build.MANUFACTURER} ${Build.MODEL}".filter { it in ' '..'~' }.replaceFirstChar { it.uppercase() }
+        val name = deviceName().filter { it in ' '..'~' }.replaceFirstChar { it.uppercase() }
         val request = Request.Builder()
             .url("${baseUrl.trimEnd('/')}/auth/connect/${enc(code)}")
             .header("X-Device-Name", name)

@@ -46,3 +46,39 @@ jobs:
           name: remoteagent-${{ matrix.name }}
           path: hub/target/release/${{ matrix.file }}
           if-no-files-found: error
+
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            name: linux
+            pack: tar -czf remoteagent-app-linux-x64.tar.gz -C android/desktop/build/compose/binaries/main/app RemoteAgentApp
+            file: remoteagent-app-linux-x64.tar.gz
+          - os: windows-latest
+            name: windows
+            pack: 7z a remoteagent-app-windows-x64.zip ./android/desktop/build/compose/binaries/main/app/RemoteAgentApp
+            file: remoteagent-app-windows-x64.zip
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - name: Get the code
+        shell: bash
+        run: |
+          git clone --no-checkout --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+          git fetch --depth 1 origin "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
+      - name: Build the PC app
+        shell: bash
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          cd android
+          ./gradlew :desktop:test :desktop:createDistributable
+      - run: ${{ matrix.pack }}
+        shell: bash
+      - uses: actions/upload-artifact@v7
+        with:
+          name: remoteagent-app-${{ matrix.name }}
+          path: ${{ matrix.file }}
+          if-no-files-found: error

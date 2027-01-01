@@ -1,7 +1,7 @@
 package dev.gunsweat.remoteagent.ui.screens
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import dev.gunsweat.remoteagent.platform.rememberFilePicker
+import dev.gunsweat.remoteagent.platform.sendOnEnter
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -141,8 +141,8 @@ fun ChatScreen(
     }
     val modeName = state.currentAgentId?.let { id -> state.agents.firstOrNull { it.id == id }?.name?.ifBlank { null } ?: id } ?: "Mode"
 
-    val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) viewModel.readAttachment(uri) { result ->
+    val pickFile = rememberFilePicker { file ->
+        viewModel.readAttachment(file) { result ->
             result.onSuccess { attachments = attachments + it }
                 .onFailure { viewModel.showNotice(it.message ?: "That file could not be attached") }
         }
@@ -390,7 +390,7 @@ fun ChatScreen(
                         BasicTextField(
                             value = composerText,
                             onValueChange = { composerText = it },
-                            modifier = Modifier.fillMaxWidth().focusRequester(composerFocus).padding(horizontal = 14.dp, vertical = 12.dp),
+                            modifier = Modifier.fillMaxWidth().focusRequester(composerFocus).sendOnEnter(::send).padding(horizontal = 14.dp, vertical = 12.dp),
                             enabled = !state.loadingSession,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
                             cursorBrush = SolidColor(scheme.primary),
@@ -410,7 +410,7 @@ fun ChatScreen(
                             },
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { attachmentPicker.launch(arrayOf("*/*")) }, enabled = !state.loadingSession) {
+                            IconButton(onClick = { pickFile() }, enabled = !state.loadingSession) {
                                 Icon(AppIcons.Attach, contentDescription = "Attach a file", tint = scheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
                             }
                             Row(modifier = Modifier.weight(1f)) {

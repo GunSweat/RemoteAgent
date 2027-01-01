@@ -1,6 +1,6 @@
 # RemoteAgent
 
-The chats of all your coding agents in one Android app. Read along live, answer, and approve or
+The chats of all your coding agents in one app, on your phone or another PC. Read along live, answer, and approve or
 refuse what an agent wants to do, wherever you are.
 
 | Agent       | Status  |
@@ -10,8 +10,9 @@ refuse what an agent wants to do, wherever you are.
 | Codex CLI   | planned |
 | Gemini CLI  | planned |
 
-RemoteAgent has two parts: a small program on your computer (`hub/`, Rust) and the app
-(`android/`, Kotlin).
+RemoteAgent has two parts: a small program on your computer (`hub/`, Rust) and the app for
+Android (`android/app`) and for Linux and Windows PCs (`android/desktop`). Both apps are built from
+the same Kotlin screens.
 
 ## Install
 
@@ -32,6 +33,16 @@ To start it on login, see [contrib/remoteagent.service](contrib/remoteagent.serv
 
 **Android:** open `remoteagent.apk` on your phone and allow the installation. Needs Android 8 or newer.
 
+**PC app:** for a second computer, or to use your own from a window. It needs no Java.
+
+- Linux: unpack `remoteagent-app-linux-x64.tar.gz` and start `RemoteAgentApp/bin/RemoteAgentApp`.
+- Windows: unpack `remoteagent-app-windows-x64.zip` and start `RemoteAgentApp\RemoteAgentApp.exe`.
+
+**Scan code** darkens your screens and puts a square at your mouse. Move it over the code, for
+example in a remote desktop or a terminal window; scroll to resize, Esc to close. On Wayland this
+uses `spectacle`, `grim` or `gnome-screenshot`. Pasting the link works too. The PC app keeps its key
+in `~/.config/remoteagent-app/` (Windows: `%APPDATA%\remoteagent-app\`), readable by your user.
+
 Keep the program on the computer running while you use the app. OpenCode chats show up while
 OpenCode's background service runs (`opencode service start`).
 
@@ -39,10 +50,11 @@ OpenCode's background service runs (`opencode service start`).
 
 ```sh
 cargo install --path hub                  # the program, needs Rust
-cd android && ./gradlew assembleRelease   # the app, needs the Android SDK and Java 17 or 21
+cd android && ./gradlew assembleRelease   # the phone app, needs the Android SDK and Java 17 or 21
+cd android && ./gradlew :desktop:createDistributable   # the PC app, needs the Android SDK and Java 21
 ```
 
-## Connect your phone
+## Connect your phone or PC
 
 ```sh
 remoteagent pair
