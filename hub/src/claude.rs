@@ -428,9 +428,11 @@ impl Claude {
             command.args(["--permission-mode", mode]);
         }
         // Do not look like a part of another Claude Code chat when started from one.
-        for (key, _) in std::env::vars_os() {
-            if key.to_str().is_some_and(|k| k == "CLAUDECODE" || k.starts_with("CLAUDE_CODE_")) {
-                command.env_remove(key);
+        if std::env::var_os("CLAUDECODE").is_some() {
+            for (key, _) in std::env::vars_os() {
+                if key.to_str().is_some_and(|k| k == "CLAUDECODE" || k.starts_with("CLAUDE_CODE_") && k != "CLAUDE_CODE_OAUTH_TOKEN") {
+                    command.env_remove(key);
+                }
             }
         }
         let child = command.spawn().context("Claude Code could not be started")?;

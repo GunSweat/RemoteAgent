@@ -222,6 +222,18 @@ async fn projects(hub: &Hub) -> Vec<Value> {
             None => all.push(json!({ "id": format!("folder:{folder}"), "canonical": folder, "time": { "created": time, "updated": time, "active": time } })),
         }
     }
+    // A central server offers its workspace and the folders in it, also before they have a chat.
+    if let Some(workspace) = &hub.workspace {
+        let inside = std::fs::read_dir(workspace).into_iter().flatten().flatten().map(|entry| entry.path());
+        let folders = std::iter::once(workspace.clone())
+            .chain(inside.filter(|p| p.is_dir() && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))));
+        for folder in folders {
+            let folder = folder.to_string_lossy().into_owned();
+            if !all.iter().any(|p| p["canonical"] == folder) {
+                all.push(json!({ "id": format!("folder:{folder}"), "canonical": folder, "time": { "created": 0, "updated": 0, "active": 0 } }));
+            }
+        }
+    }
     all
 }
 

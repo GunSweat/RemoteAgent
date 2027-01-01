@@ -182,6 +182,24 @@ try:
     check("its live stream ends", wait(lambda: event("end"), 8))
     check("stop", "is stopped" in cli("stop").stdout and wait(lambda: hub.poll() is not None, 5) and hub.returncode == 0, hub.returncode)
     check("stop twice", "is not running" in cli("stop").stdout)
+
+    # A central server: projects are there before any chat, and it shows its first code itself.
+    workspace = tempfile.mkdtemp()
+    os.makedirs(os.path.join(workspace, "website"))
+    os.makedirs(os.path.join(workspace, ".hidden"))
+    server = subprocess.Popen([program, "host", "claude", "--workspace", workspace, "--port", "47655", "--no-tunnel"],
+                              env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace")
+    children.append(server)
+    wait(lambda: cli("status").returncode == 0)
+    link = pair()
+    folders = [p["canonical"] for p in call("GET", "/api/project")[1]]
+    check("workspace projects", os.path.join(workspace, "website") in folders and workspace in folders, folders)
+    check("hidden folders stay out", not any(".hidden" in f for f in folders), folders)
+    status, hosted = call("POST", "/api/session", {"agent": "claude", "location": {"directory": os.path.join(workspace, "website")}})
+    check("chat on the server", status == 200 and hosted["data"]["location"]["directory"].endswith("website"), hosted)
+    cli("stop")
+    server.wait(5)
+    check("first code is shown", "/auth/connect/" in server.stdout.read())
     print("all good")
 finally:
     for child in children:

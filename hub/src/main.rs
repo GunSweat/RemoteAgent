@@ -37,6 +37,25 @@ enum Command {
         #[arg(long)]
         public_url: Option<String>,
     },
+    /// Run as a central server: chats live here, phones and PCs connect to it. For Docker.
+    Host {
+        /// The agent that works on this server
+        #[arg(value_parser = ["claude"])]
+        agent: String,
+        /// Folder with the projects. New chats can start in it and in its subfolders.
+        /// Also set by REMOTEAGENT_WORKSPACE. The current folder if neither is given.
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+        /// Local port
+        #[arg(long, default_value_t = 47610)]
+        port: u16,
+        /// Do not open an OpenTunnel address
+        #[arg(long)]
+        no_tunnel: bool,
+        /// Address under which phones reach this server, if you do not use OpenTunnel
+        #[arg(long)]
+        public_url: Option<String>,
+    },
     /// Stop the running program
     Stop,
     /// Show a QR code that connects one phone
@@ -86,6 +105,8 @@ pub struct Hub {
     pub claude: Arc<claude::Claude>,
     pub address: tokio::sync::watch::Sender<Option<String>>,
     pub stop: tokio::sync::Notify,
+    /// Set on a central server: the folder with its projects.
+    pub workspace: Option<PathBuf>,
 }
 
 pub fn now() -> u64 {
@@ -105,7 +126,15 @@ fn data_dir() -> Result<PathBuf> {
 #[tokio::main]
 async fn main() -> Result<()> {
     match Cli::parse().command.unwrap_or(Command::Run { port: 47610, no_tunnel: false, public_url: None }) {
-        Command::Run { port, no_tunnel, public_url } => run(port, no_tunnel, public_url).await,
+        Command::Run { port, no_tunnel, public_url } => run(port, no_tunnel, public_url, None).await,
+        Command::Host { agent: _, workspace, port, no_tunnel, public_url } => {
+            let folder = workspace.or_else(|| std::env::var_os("REMOTEAGENT_WORKSPACE").map(PathBuf::from)).unwrap_or_else(|| ".".into());
+            let folder = std::path::absolute(&folder)?;
+            if !folder.is_dir() {
+                bail!("the workspace {} is not a folder", folder.display());
+            }
+            run(port, no_tunnel, public_url, Some(folder)).await
+        }
         Command::Stop => {
             if system::connect().await.is_err() {
                 println!("RemoteAgent is not running.");
@@ -188,7 +217,7 @@ fn qr(link: &str) -> Result<String> {
     Ok(text)
 }
 
-async fn run(port: u16, no_tunnel: bool, public_url: Option<String>) -> Result<()> {
+async fn run(port: u16, no_tunnel: bool, public_url: Option<String>, workspace: Option<PathBuf>) -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "remoteagent=info,warn".into()))
         .with_target(false)
@@ -212,6 +241,7 @@ async fn run(port: u16, no_tunnel: bool, public_url: Option<String>) -> Result<(
         bus,
         address: tokio::sync::watch::channel(None).0,
         stop: tokio::sync::Notify::new(),
+        workspace,
     });
 
     tokio::spawn(control::serve(control, hub.clone()));
@@ -229,6 +259,10 @@ async fn run(port: u16, no_tunnel: bool, public_url: Option<String>) -> Result<(
     }
 
     tracing::info!("running, connect a phone with `remoteagent pair`");
+    if let Some(folder) = &hub.workspace {
+        tracing::info!("hosting Claude Code chats, projects are in {}", folder.display());
+        tokio::spawn(first_code(hub.clone()));
+    }
     let server = axum::serve(listener, server::router(hub.clone()));
     tokio::select! {
         result = server => result?,
@@ -239,6 +273,20 @@ async fn run(port: u16, no_tunnel: bool, public_url: Option<String>) -> Result<(
     hub.claude.stop_all().await;
     system::cleanup();
     Ok(())
+}
+
+/// A new server shows its first pairing code by itself, so that it is in the log.
+async fn first_code(hub: Arc<Hub>) {
+    let mut address = hub.address.subscribe();
+    let Ok(ready) = address.wait_for(Option::is_some).await.map(|a| a.clone().unwrap_or_default()) else { return };
+    if !hub.auth.devices().is_empty() {
+        return;
+    }
+    let link = format!("{ready}/auth/connect/{}", hub.auth.new_code());
+    if let Ok(code) = qr(&link) {
+        println!("{code}\nScan this with the RemoteAgent app, or paste the link there:\n\n  {link}\n");
+        println!("It works once and for 5 minutes. For another one run `remoteagent pair` on this server.");
+    }
 }
 
 /// Keeps the OpenTunnel address open. TLS ends in this process, the service only sees encrypted data.
