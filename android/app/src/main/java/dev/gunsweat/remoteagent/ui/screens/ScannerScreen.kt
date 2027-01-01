@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Matrix
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
@@ -11,6 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.view.CameraController
@@ -51,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
@@ -70,6 +73,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.gunsweat.remoteagent.ui.theme.AppIcons
+import dev.gunsweat.remoteagent.util.ScanArea
 import kotlinx.coroutines.delay
 import zxingcpp.BarcodeReader
 import java.util.concurrent.Executors
@@ -134,11 +138,17 @@ private fun Camera(onCode: (String) -> Unit, onClose: () -> Unit) {
             setEnabledUseCases(CameraController.IMAGE_ANALYSIS)
             imageAnalysisBackpressureStrategy = ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
             // Codes on a screen are often small in the picture, so look closely.
+            // Preview and reader get pictures of the same shape, so that they show the same.
+            previewResolutionSelector = ResolutionSelector.Builder()
+                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                .build()
             imageAnalysisResolutionSelector = ResolutionSelector.Builder()
+                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
                 .setResolutionStrategy(ResolutionStrategy(android.util.Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
                 .build()
         }
     }
+    val preview = remember { PreviewView(context) }
     DisposableEffect(controller, lifecycle) {
         val worker = Executors.newSingleThreadExecutor()
         val main = ContextCompat.getMainExecutor(context)
@@ -151,9 +161,29 @@ private fun Camera(onCode: (String) -> Unit, onClose: () -> Unit) {
         }
         var found = false
         controller.setImageAnalysisAnalyzer(worker) { image ->
-            val text = image.use { runCatching { reader.read(it) }.getOrNull()?.firstNotNullOfOrNull { code -> code.text } }
-            if (text != null) main.execute {
+            val seen = image.use {
+                val code = runCatching { reader.read(it) }.getOrNull()?.firstOrNull { result -> result.text != null }
+                    ?: return@use null
+                val at = code.position
+                val corners = floatArrayOf(
+                    at.topLeft.x.toFloat(), at.topLeft.y.toFloat(), at.topRight.x.toFloat(), at.topRight.y.toFloat(),
+                    at.bottomRight.x.toFloat(), at.bottomRight.y.toFloat(), at.bottomLeft.x.toFloat(), at.bottomLeft.y.toFloat(),
+                )
+                val crop = it.cropRect
+                val points = ScanArea.toBuffer(corners, it.imageInfo.rotationDegrees, crop.left, crop.top, crop.width(), crop.height())
+                Triple(code.text.orEmpty(), points, Matrix(it.imageInfo.sensorToBufferTransformMatrix))
+            } ?: return@setImageAnalysisAnalyzer
+            main.execute {
                 if (found) return@execute
+                val (text, points, sensorToBuffer) = seen
+                // From the camera's picture to the screen, to compare with the square drawn there.
+                val toScreen = Matrix()
+                val sensorToView = preview.sensorToViewTransform ?: return@execute
+                if (!sensorToBuffer.invert(toScreen)) return@execute
+                toScreen.postConcat(sensorToView)
+                toScreen.mapPoints(points)
+                val square = frame(preview.width.toFloat(), preview.height.toFloat(), preview.resources.displayMetrics.density)
+                if (ScanArea.coverage(points, square.left, square.top, square.width) < ScanArea.NEEDED) return@execute
                 if ("/auth/connect/" in text) {
                     found = true
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -181,7 +211,7 @@ private fun Camera(onCode: (String) -> Unit, onClose: () -> Unit) {
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
             factory = {
-                PreviewView(it).apply {
+                preview.apply {
                     scaleType = PreviewView.ScaleType.FILL_CENTER
                     implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                     this.controller = controller
@@ -189,11 +219,12 @@ private fun Camera(onCode: (String) -> Unit, onClose: () -> Unit) {
             },
             modifier = Modifier.fillMaxSize(),
         )
-        // The code is found anywhere in the picture, the frame only helps to aim.
+        // Only a code inside this square counts.
         Canvas(modifier = Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
-            val side = minOf(size.width * 0.76f, size.height * 0.5f)
+            val square = frame(size.width, size.height, density)
+            val side = square.width
             val corner = CornerRadius(28.dp.toPx())
-            val start = Offset((size.width - side) / 2, (size.height - side) / 2 - 24.dp.toPx())
+            val start = square.topLeft
             drawRect(Color.Black.copy(alpha = 0.5f))
             drawRoundRect(Color.Transparent, start, Size(side, side), corner, blendMode = BlendMode.Clear)
             drawRoundRect(Color.White, start, Size(side, side), corner, style = Stroke(3.dp.toPx()))
@@ -227,6 +258,12 @@ private fun Camera(onCode: (String) -> Unit, onClose: () -> Unit) {
             )
         }
     }
+}
+
+/** The square in the middle, in pixels of the screen. */
+private fun frame(width: Float, height: Float, density: Float): Rect {
+    val side = minOf(width * 0.76f, height * 0.5f)
+    return Rect(Offset((width - side) / 2, (height - side) / 2 - 24 * density), Size(side, side))
 }
 
 @Composable
