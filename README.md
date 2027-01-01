@@ -15,25 +15,31 @@ RemoteAgent has two parts: a small program on your computer (`hub/`, Rust) and t
 
 ## Install
 
-**On the computer** (Linux, needs [Rust](https://rustup.rs)):
+Get the files from the [latest release](https://github.com/GunSweat/RemoteAgent/releases/latest).
+
+**Linux:** unpack `remoteagent-linux-x64.tar.gz` and put the program into your path:
 
 ```sh
-git clone https://github.com/GunSweat/RemoteAgent.git
-cd RemoteAgent
-cargo install --path hub
+tar xzf remoteagent-linux-x64.tar.gz
+install -Dm755 remoteagent ~/.local/bin/remoteagent
 remoteagent
 ```
 
-OpenCode chats show up while OpenCode's background service runs (`opencode service start`).
+To start it on login, see [contrib/remoteagent.service](contrib/remoteagent.service).
 
-Keep RemoteAgent running, or let it start on login with [contrib/remoteagent.service](contrib/remoteagent.service).
+**Windows:** unpack `remoteagent-windows-x64.zip`, open a terminal in that folder and run
+`.\remoteagent.exe`. The program is not signed, so Windows may warn you the first time.
 
-**The app** (needs the Android SDK and Java 17 or 21):
+**Android:** open `remoteagent.apk` on your phone and allow the installation. Needs Android 8 or newer.
+
+Keep the program on the computer running while you use the app. OpenCode chats show up while
+OpenCode's background service runs (`opencode service start`).
+
+### Build it yourself
 
 ```sh
-cd android
-./gradlew assembleRelease
-adb install app/build/outputs/apk/release/app-release.apk
+cargo install --path hub                  # the program, needs Rust
+cd android && ./gradlew assembleRelease   # the app, needs the Android SDK and Java 17 or 21
 ```
 
 ## Connect your phone
@@ -72,10 +78,15 @@ A paired phone can do what your agents can do: read files and run commands on yo
 Treat it like a key.
 
 - The connection runs through [OpenTunnel](https://github.com/anomalyco/opentunnel). It is encrypted
-  between your phone and your computer, the service only passes encrypted data on.
+  between your phone and your computer, and the service normally only passes encrypted data on. But it
+  controls the web address, so you have to trust its operator: with a false certificate they could read
+  along, and the app would not notice yet.
+- The app has no lock of its own yet and a paired phone stays paired. Use a good screen lock, and remove
+  a lost phone with `remoteagent remove`.
 - The program itself only listens on your own computer (`127.0.0.1`).
 - Every phone has its own token. The computer stores only a hash of it.
-- Agents ask for permission exactly as they are set up to. The question then shows up on your phone.
+- Agents ask for permission exactly as they are set up to, and what they may do without asking also runs
+  without asking from the phone. OpenCode's `!` commands always run directly. The question then shows up on your phone.
 - Claude Code does not show its "Trust this folder?" question for chats that are started or continued
   from the phone. Only use folders you trust.
 

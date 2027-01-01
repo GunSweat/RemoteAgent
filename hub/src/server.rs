@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
 
 use crate::{
-    Hub,
+    Hub, system,
     claude::{Fail, PREFIX},
     transcript::PROVIDER,
 };
@@ -117,7 +117,7 @@ async fn route(hub: Arc<Hub>, request: Request, path: &str) -> Result<Response, 
     let get = method == Method::GET;
     match parts.as_slice() {
         ["info"] if get => {
-            let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_else(|_| "Computer".into());
+            let name = system::hostname().unwrap_or_else(|| "Computer".into());
             return Ok(ok(json!({ "version": env!("CARGO_PKG_VERSION"), "hostname": name.trim(), "remoteagent": true })));
         }
         ["project"] if get => return Ok(ok(projects(&hub).await.into())),

@@ -1,0 +1,165 @@
+"""Runs the real program with a stand-in for Claude Code: python tests/smoke.py <program> [--tunnel]"""
+
+import base64
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+program = os.path.abspath(sys.argv[1])
+here = os.path.dirname(os.path.abspath(__file__))
+windows = os.name == "nt"
+temp = tempfile.mkdtemp()
+config = os.path.join(temp, "claude")
+work = os.path.join(temp, "work")
+os.makedirs(os.path.join(config, "sessions"))
+os.makedirs(work)
+
+fake = os.path.join(temp, "fake.cmd" if windows else "fake")
+with open(fake, "w") as file:
+    script = os.path.join(here, "fake_claude.py")
+    file.write(f'@"{sys.executable}" "{script}" %*\n' if windows else f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+os.chmod(fake, 0o755)
+
+name = "remoteagent-test-" + uuid.uuid4().hex[:8]
+env = dict(
+    os.environ,
+    CLAUDE_CONFIG_DIR=config,
+    REMOTEAGENT_CLAUDE=fake,
+    REMOTEAGENT_SOCKET=rf"\\.\pipe\{name}" if windows else os.path.join(temp, "s.sock"),
+    XDG_DATA_HOME=os.path.join(temp, "data"),
+    XDG_STATE_HOME=os.path.join(temp, "state"),
+    PYTHONUTF8="1",
+)
+base = "http://127.0.0.1:47655"
+token = None
+events = []
+children = []
+
+
+def cli(*args):
+    return subprocess.run([program, *args], env=env, capture_output=True, text=True, encoding="utf-8", timeout=20)
+
+
+def request(method, path, body=None):
+    headers = {}
+    if token:
+        headers["Authorization"] = "Basic " + base64.b64encode(f"opencode:{token}".encode()).decode()
+    data = json.dumps(body).encode() if body is not None else None
+    return urllib.request.urlopen(urllib.request.Request(base + path, data, headers, method=method), timeout=20)
+
+
+def call(method, path, body=None):
+    try:
+        with request(method, path, body) as answer:
+            return answer.status, json.loads(answer.read())
+    except urllib.error.HTTPError as e:
+        return e.code, None
+
+
+def check(what, good, detail=""):
+    print("ok  " if good else "FAIL", what, "" if good else detail, flush=True)
+    if not good:
+        raise SystemExit(1)
+
+
+def wait(condition, seconds=15):
+    end = time.time() + seconds
+    while time.time() < end:
+        found = condition()
+        if found:
+            return found
+        time.sleep(0.1)
+
+
+def listen():
+    try:
+        for line in request("GET", "/api/event"):
+            if line.startswith(b"data:"):
+                events.append(json.loads(line[5:]))
+    except OSError:
+        pass
+    events.append({"type": "end"})
+
+
+def event(kind):
+    return next((e for e in events if e["type"] == kind), None)
+
+
+def pair():
+    global token
+    link = wait(lambda: re.search(r"(https?://\S+)/auth/connect/(\S+)", cli("pair").stdout), 60)
+    check("pair shows a link", link)
+    token = None
+    token = call("POST", "/auth/connect/" + link[2])[1]["token"]
+    return link
+
+
+try:
+    extra = [] if "--tunnel" in sys.argv else ["--no-tunnel"]
+    hub = subprocess.Popen([program, "run", "--port", "47655", *extra], env=env)
+    children.append(hub)
+    wait(lambda: cli("status").returncode == 0)
+    check("refuses strangers", call("GET", "/api/session")[0] == 401)
+    second = cli("run", "--port", "47656", "--no-tunnel")
+    check("runs only once", "already running" in second.stderr, second.stderr)
+    link = pair()
+    check("a code works once", call("POST", "/auth/connect/" + link[2])[0] == 401)
+    if extra == []:
+        local, base = base, link[1]
+        check("works through the tunnel", call("GET", "/api/info")[0] == 200)
+        base = local
+    check("has a name", call("GET", "/api/info")[1]["hostname"] not in ("", "Computer"))
+    threading.Thread(target=listen, daemon=True).start()
+    time.sleep(0.5)
+
+    status, chat = call("POST", "/api/session", {"agent": "claude", "location": {"directory": work}})
+    check("new chat", status == 200)
+    chat = chat["data"]["id"]
+    status, sent = call("POST", f"/api/session/{chat}/prompt", {"text": "hello ä"})
+    check("message sent", status == 200)
+    asked = wait(lambda: event("permission.asked"))
+    check("permission question", asked and asked["data"]["resources"] == ["echo ä"], asked)
+    check("answered", call("POST", f"/api/session/{chat}/permission/{asked['data']['id']}/reply", {"decision": "once"})[0] == 200)
+    check("turn ends", wait(lambda: event("session.execution.succeeded")), events)
+    check("text arrives live", event("session.text.delta")["data"]["delta"] == "allow")
+    messages = call("GET", f"/api/session/{chat}/message?limit=5")[1]["data"]
+    check("messages", [m["type"] for m in messages] == ["assistant", "user"] and messages[1]["id"] == sent["data"]["id"], messages)
+    check("chat is listed", wait(lambda: [s for s in call("GET", "/api/session")[1]["data"] if s["id"] == chat and s["title"] == "hello ä"]))
+
+    events.clear()
+    check("second message", call("POST", f"/api/session/{chat}/prompt", {"text": "again"})[0] == 200)
+    asked = wait(lambda: event("permission.asked"))
+    call("POST", f"/api/session/{chat}/permission/{asked['data']['id']}/reply", {"decision": "reject"})
+    check("refused", wait(lambda: event("session.execution.succeeded")) and event("session.text.delta")["data"]["delta"] == "deny", events)
+
+    # An open terminal: this script plays Claude Code and starts the channel like it does.
+    terminal = os.path.join(config, "sessions", f"{os.getpid()}.json")
+    with open(terminal, "w") as file:
+        json.dump({"pid": os.getpid(), "sessionId": chat.removeprefix("claude_"), "kind": "interactive", "status": "idle"}, file)
+    check("terminal found", wait(lambda: call("GET", f"/api/session/{chat}")[1]["data"]["terminal"]))
+    check("open chat is protected", call("POST", f"/api/session/{chat}/prompt", {"text": "x"})[0] == 409)
+    channel = subprocess.Popen([program, "claude-channel"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+    children.append(channel)
+    channel.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}) + "\n")
+    channel.stdin.flush()
+    check("channel starts", "claude/channel" in channel.stdout.readline())
+    check("channel finds its chat", wait(lambda: call("GET", f"/api/session/{chat}")[1]["data"]["writable"]))
+    check("phone writes into it", call("POST", f"/api/session/{chat}/prompt", {"text": "from the phone"})[0] == 200)
+    check("message arrives", json.loads(channel.stdout.readline())["params"]["content"] == "from the phone")
+
+    for line in cli("devices").stdout.splitlines():
+        cli("remove", line.split()[0])
+    check("removed phone is out", call("GET", "/api/info")[0] == 401)
+    check("its live stream ends", wait(lambda: event("end"), 8))
+    print("all good")
+finally:
+    for child in children:
+        child.kill()

@@ -16,13 +16,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::unix::{OwnedReadHalf, OwnedWriteHalf},
     process::Command,
     sync::mpsc,
 };
 
 use crate::{
-    Bus, auth::write_private, home, now,
+    Bus,
+    auth::write_private,
+    home, now,
+    system::{self, LocalRead, LocalWrite, alive},
     transcript::{Chat, PROVIDER, finish_tool},
 };
 
@@ -118,7 +120,7 @@ impl Claude {
             projects: root.join("projects"),
             sessions: root.join("sessions"),
             prefs_file,
-            program: std::env::var_os("REMOTEAGENT_CLAUDE").map_or_else(|| "claude".into(), PathBuf::from),
+            program: system::claude(),
             bus,
             inner: Mutex::new(Inner { prefs, ..Default::default() }),
         }))
@@ -211,6 +213,17 @@ impl Claude {
         }
     }
 
+    /// Finds the file of a new chat without waiting for the next search.
+    fn find(&self, inner: &mut Inner, id: &str) {
+        if !inner.chats.contains_key(id)
+            && let Some(path) = chat_files(&self.projects).into_iter().find(|p| p.file_stem().is_some_and(|s| s == id))
+        {
+            let mut chat = Chat::new(path, false);
+            let _ = chat.read();
+            inner.chats.insert(id.into(), chat);
+        }
+    }
+
     /// Chats that are open in a terminal right now.
     fn terminals(&self) -> HashMap<String, Terminal> {
         let mut found = HashMap::new();
@@ -249,6 +262,7 @@ impl Claude {
     pub fn messages(&self, id: &str, limit: usize, cursor: Option<&str>) -> Result<Value, Fail> {
         let mut inner = self.inner.lock().unwrap();
         let busy = inner.runners.contains_key(id) || inner.terminals.get(id).is_some_and(|t| t.busy);
+        tokio::task::block_in_place(|| self.find(&mut inner, id));
         if let Some(chat) = tokio::task::block_in_place(|| open(&mut inner, id)) {
             return Ok(chat.page(limit, cursor, busy));
         }
@@ -346,6 +360,7 @@ impl Claude {
             return Ok(answer);
         }
 
+        tokio::task::block_in_place(|| self.find(&mut inner, id));
         let session = info(&inner, id).ok_or(Fail(404, "This chat does not exist".into()))?;
         let cwd = session["location"]["directory"].as_str().unwrap_or("").to_string();
         if !Path::new(&cwd).is_dir() {
@@ -593,7 +608,7 @@ impl Claude {
     // ------------------------------------------------------------------ chats open in a terminal
 
     /// Serves one Claude Code in a terminal until it closes.
-    pub async fn channel(self: Arc<Self>, pid: u32, read: BufReader<OwnedReadHalf>, mut write: OwnedWriteHalf) -> Result<()> {
+    pub async fn channel(self: Arc<Self>, pid: u32, read: BufReader<LocalRead>, mut write: LocalWrite) -> Result<()> {
         let (sender, mut receiver) = mpsc::unbounded_channel::<Value>();
         self.inner.lock().unwrap().channels.insert(pid, sender.clone());
         tracing::info!("a terminal with Claude Code is connected");
@@ -728,11 +743,6 @@ fn attachment(file: &Value) -> Result<Value, Fail> {
             Ok(json!({ "type": "text", "text": format!("Attached file {name}:\n\n{text}") }))
         }
     }
-}
-
-fn alive(pid: u32) -> bool {
-    // Signal 0 only checks whether the process exists.
-    i32::try_from(pid).is_ok_and(|pid| pid > 0 && unsafe { libc::kill(pid, 0) } == 0)
 }
 
 fn chat_files(projects: &Path) -> Vec<PathBuf> {

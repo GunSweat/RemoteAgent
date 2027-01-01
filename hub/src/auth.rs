@@ -7,7 +7,6 @@ use std::{
     collections::HashMap,
     fs,
     io::Write,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
@@ -18,7 +17,7 @@ use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::now;
+use crate::{now, system};
 
 const CODE_LIFETIME: Duration = Duration::from_secs(5 * 60);
 const MAX_OPEN_CODES: usize = 16;
@@ -53,7 +52,7 @@ fn hash(token: &str) -> String {
 pub fn write_private(path: &Path, content: &[u8]) -> Result<()> {
     let temp = path.with_extension("tmp");
     let _ = fs::remove_file(&temp);
-    fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp)?.write_all(content)?;
+    system::create_private(&temp)?.write_all(content)?;
     fs::rename(&temp, path).with_context(|| format!("cannot write {}", path.display()))
 }
 

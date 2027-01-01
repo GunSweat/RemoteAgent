@@ -6,6 +6,7 @@ mod claude;
 mod control;
 mod opencode;
 mod server;
+mod system;
 mod transcript;
 
 use std::{path::PathBuf, sync::Arc};
@@ -156,7 +157,7 @@ async fn run(port: u16, no_tunnel: bool, public_url: Option<String>) -> Result<(
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let data = data_dir()?;
-    let control = control::bind().await?;
+    let control = system::Listener::bind().await?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .with_context(|| format!("port {port} is in use, choose another one with --port"))?;
@@ -190,17 +191,11 @@ async fn run(port: u16, no_tunnel: bool, public_url: Option<String>) -> Result<(
     tokio::select! {
         result = server => result?,
         _ = tokio::signal::ctrl_c() => {}
-        _ = terminated() => {}
+        _ = system::terminated() => {}
     }
     hub.claude.stop_all().await;
-    control::cleanup();
+    system::cleanup();
     Ok(())
-}
-
-async fn terminated() {
-    if let Ok(mut signal) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-        signal.recv().await;
-    }
 }
 
 /// Keeps the OpenTunnel address open. TLS ends in this process, the service only sees encrypted data.

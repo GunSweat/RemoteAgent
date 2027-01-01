@@ -6,7 +6,8 @@
 Description=RemoteAgent
 
 [Service]
-ExecStart=%h/.cargo/bin/remoteagent
+# With `cargo install` the program is in %h/.cargo/bin instead
+ExecStart=%h/.local/bin/remoteagent
 # Claude Code is usually installed here
 Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin
 Restart=on-failure

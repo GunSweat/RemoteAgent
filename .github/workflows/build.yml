@@ -1,0 +1,41 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tunnel:
+        description: Also test the real tunnel
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  program:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            name: linux
+            file: remoteagent
+          - os: windows-latest
+            name: windows
+            file: remoteagent.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo test --release --locked --manifest-path hub/Cargo.toml
+      - run: cargo build --release --locked --manifest-path hub/Cargo.toml
+      - run: python tests/smoke.py hub/target/release/${{ matrix.file }} ${{ inputs.tunnel && '--tunnel' || '' }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remoteagent-${{ matrix.name }}
+          path: hub/target/release/${{ matrix.file }}
+          if-no-files-found: error

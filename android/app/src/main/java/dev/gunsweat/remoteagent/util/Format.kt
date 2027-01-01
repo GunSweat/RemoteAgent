@@ -6,9 +6,9 @@ import kotlin.math.abs
 
 object Format {
     fun projectName(path: String): String {
-        val clean = path.trimEnd('/')
+        val clean = path.trimEnd('/', '\\')
         if (clean.isEmpty()) return "/"
-        return clean.substringAfterLast('/').ifEmpty { clean }
+        return clean.substringAfterLast('/').substringAfterLast('\\').ifEmpty { clean }
     }
 
     fun relativeTime(timestamp: Long, now: Long = System.currentTimeMillis()): String {

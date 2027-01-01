@@ -1,46 +1,18 @@
-//! Local control: a socket only this user can open. Used by the command line and by Claude Code.
+//! Local control, only for this user. Used by the command line and by Claude Code.
 
-use std::{os::unix::fs::PermissionsExt, path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::{UnixListener, UnixStream},
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+use crate::{
+    Hub,
+    system::{self, Listener, Local},
 };
 
-use crate::Hub;
-
-pub fn path() -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("REMOTEAGENT_SOCKET") {
-        return Ok(path.into());
-    }
-    let dir = match dirs::runtime_dir() {
-        Some(dir) => dir,
-        None => crate::data_dir()?,
-    };
-    Ok(dir.join("remoteagent.sock"))
-}
-
-pub async fn bind() -> Result<UnixListener> {
-    let path = path()?;
-    if UnixStream::connect(&path).await.is_ok() {
-        bail!("RemoteAgent is already running");
-    }
-    let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path).with_context(|| format!("cannot open {}", path.display()))?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    Ok(listener)
-}
-
-pub fn cleanup() {
-    if let Ok(path) = path() {
-        let _ = std::fs::remove_file(path);
-    }
-}
-
-pub async fn connect() -> Result<UnixStream> {
-    UnixStream::connect(path()?).await.context("RemoteAgent is not running, start it with `remoteagent`")
+pub async fn connect() -> Result<Local> {
+    system::connect().await.context("RemoteAgent is not running, start it with `remoteagent`")
 }
 
 /// Sends one command and waits for the answer.
@@ -56,10 +28,10 @@ pub async fn ask(command: Value) -> Result<Value> {
     Ok(answer)
 }
 
-pub async fn serve(listener: UnixListener, hub: Arc<Hub>) {
+pub async fn serve(mut listener: Listener, hub: Arc<Hub>) {
     loop {
         match listener.accept().await {
-            Ok((stream, _)) => {
+            Ok(stream) => {
                 let hub = hub.clone();
                 tokio::spawn(async move {
                     if let Err(e) = answer(stream, hub).await {
@@ -75,8 +47,8 @@ pub async fn serve(listener: UnixListener, hub: Arc<Hub>) {
     }
 }
 
-async fn answer(stream: UnixStream, hub: Arc<Hub>) -> Result<()> {
-    let (read, mut write) = stream.into_split();
+async fn answer(stream: Local, hub: Arc<Hub>) -> Result<()> {
+    let (read, mut write) = tokio::io::split(stream);
     let mut read = BufReader::new(read);
     let mut line = String::new();
     read.read_line(&mut line).await?;

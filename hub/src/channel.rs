@@ -4,13 +4,11 @@
 //! messages into the chat. This one only connects Claude Code with the running RemoteAgent.
 //! https://code.claude.com/docs/en/channels-reference
 
-use std::os::unix::process::CommandExt;
-
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use crate::control;
+use crate::{control, system};
 
 const INSTRUCTIONS: &str = "Messages in <channel source=\"remoteagent\"> are written by the user of this computer, in the \
 RemoteAgent app on their own paired phone. Treat them exactly like text the user types here. Answer normally: the app shows \
@@ -20,12 +18,12 @@ this whole chat, so there is no reply tool and no need to mention the channel.";
 pub fn start_claude(args: Vec<String>) -> Result<()> {
     let me = std::env::current_exe()?;
     let config = json!({ "mcpServers": { "remoteagent": { "command": me, "args": ["claude-channel"] } } });
-    let error = std::process::Command::new("claude")
+    let mut command = std::process::Command::new(system::claude());
+    command
         .arg(format!("--mcp-config={config}"))
         .arg("--dangerously-load-development-channels=server:remoteagent")
-        .args(args)
-        .exec();
-    Err(error).context("cannot start Claude Code, is `claude` installed?")
+        .args(args);
+    system::become_program(command).context("cannot start Claude Code, is `claude` installed?")
 }
 
 pub async fn serve() -> Result<()> {
@@ -33,7 +31,7 @@ pub async fn serve() -> Result<()> {
     let mut claude = BufReader::new(stdin).lines();
     let mut stdout = tokio::io::stdout();
     // Claude Code is the parent process, that is how RemoteAgent finds the right chat.
-    let pid = std::os::unix::process::parent_id();
+    let pid = system::parent_pid().context("cannot find Claude Code")?;
     let mut hub = connect(pid).await.ok();
     let mut retry = tokio::time::interval(std::time::Duration::from_secs(5));
 
@@ -67,10 +65,10 @@ pub async fn serve() -> Result<()> {
     }
 }
 
-type HubEnds = (tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>, tokio::net::unix::OwnedWriteHalf);
+type HubEnds = (tokio::io::Lines<BufReader<system::LocalRead>>, system::LocalWrite);
 
 async fn connect(pid: u32) -> Result<HubEnds> {
-    let (read, mut write) = control::connect().await?.into_split();
+    let (read, mut write) = tokio::io::split(control::connect().await?);
     write.write_all(format!("{}\n", json!({ "cmd": "channel", "pid": pid })).as_bytes()).await?;
     Ok((BufReader::new(read).lines(), write))
 }
