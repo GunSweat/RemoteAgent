@@ -29,12 +29,19 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout cannot read repositories in Git's SHA-256 format yet:
+      # https://github.com/actions/checkout/issues/1843
+      - name: Get the code
+        shell: bash
+        run: |
+          git clone --no-checkout --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+          git fetch --depth 1 origin "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo test --release --locked --manifest-path hub/Cargo.toml
       - run: cargo build --release --locked --manifest-path hub/Cargo.toml
       - run: python tests/smoke.py hub/target/release/${{ matrix.file }} ${{ inputs.tunnel && '--tunnel' || '' }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: remoteagent-${{ matrix.name }}
           path: hub/target/release/${{ matrix.file }}
