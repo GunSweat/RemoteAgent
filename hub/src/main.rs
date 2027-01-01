@@ -37,6 +37,8 @@ enum Command {
         #[arg(long)]
         public_url: Option<String>,
     },
+    /// Stop the running program
+    Stop,
     /// Show a QR code that connects one phone
     Pair,
     /// Show what is connected
@@ -83,6 +85,7 @@ pub struct Hub {
     pub opencode: opencode::OpenCode,
     pub claude: Arc<claude::Claude>,
     pub address: tokio::sync::watch::Sender<Option<String>>,
+    pub stop: tokio::sync::Notify,
 }
 
 pub fn now() -> u64 {
@@ -103,6 +106,22 @@ fn data_dir() -> Result<PathBuf> {
 async fn main() -> Result<()> {
     match Cli::parse().command.unwrap_or(Command::Run { port: 47610, no_tunnel: false, public_url: None }) {
         Command::Run { port, no_tunnel, public_url } => run(port, no_tunnel, public_url).await,
+        Command::Stop => {
+            if system::connect().await.is_err() {
+                println!("RemoteAgent is not running.");
+                return Ok(());
+            }
+            control::ask(json!({ "cmd": "stop" })).await?;
+            // Running turns get a moment to end cleanly.
+            for _ in 0..100 {
+                if system::connect().await.is_err() {
+                    println!("RemoteAgent is stopped.");
+                    return Ok(());
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            bail!("RemoteAgent does not stop, close its terminal instead")
+        }
         Command::Pair => {
             let answer = control::ask(json!({ "cmd": "pair" })).await?;
             let link = answer["link"].as_str().context("no link")?;
@@ -170,6 +189,7 @@ async fn run(port: u16, no_tunnel: bool, public_url: Option<String>) -> Result<(
         claude: claude::Claude::new(&data, bus.clone())?,
         bus,
         address: tokio::sync::watch::channel(None).0,
+        stop: tokio::sync::Notify::new(),
     });
 
     tokio::spawn(control::serve(control, hub.clone()));
@@ -192,6 +212,7 @@ async fn run(port: u16, no_tunnel: bool, public_url: Option<String>) -> Result<(
         result = server => result?,
         _ = tokio::signal::ctrl_c() => {}
         _ = system::terminated() => {}
+        _ = hub.stop.notified() => tracing::info!("stopped with `remoteagent stop`"),
     }
     hub.claude.stop_all().await;
     system::cleanup();

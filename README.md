@@ -55,6 +55,7 @@ Scan the code with the app. It works once and for five minutes.
 | Command                   | What it does                                            |
 | ------------------------- | ------------------------------------------------------- |
 | `remoteagent`             | Runs the program                                        |
+| `remoteagent stop`        | Stops it again, from any terminal                       |
 | `remoteagent pair`        | Shows a code for one phone                              |
 | `remoteagent status`      | Shows what is connected                                 |
 | `remoteagent devices`     | Lists the paired phones                                 |

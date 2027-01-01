@@ -159,6 +159,8 @@ try:
         cli("remove", line.split()[0])
     check("removed phone is out", call("GET", "/api/info")[0] == 401)
     check("its live stream ends", wait(lambda: event("end"), 8))
+    check("stop", "is stopped" in cli("stop").stdout and wait(lambda: hub.poll() is not None, 5) and hub.returncode == 0, hub.returncode)
+    check("stop twice", "is not running" in cli("stop").stdout)
     print("all good")
 finally:
     for child in children:

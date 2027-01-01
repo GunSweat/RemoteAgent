@@ -62,6 +62,11 @@ async fn answer(stream: Local, hub: Arc<Hub>) -> Result<()> {
             Some(address) => json!({ "link": format!("{address}/auth/connect/{}", hub.auth.new_code()) }),
             None => json!({ "error": "the tunnel is not ready yet, try again in a few seconds" }),
         },
+        Some("stop") => {
+            write.write_all(b"{}\n").await?;
+            hub.stop.notify_one();
+            return Ok(());
+        }
         Some("status") => {
             let (chats, open) = hub.claude.counts();
             json!({
