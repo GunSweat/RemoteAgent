@@ -172,6 +172,7 @@ data class AgentInfo(
     val hidden: Boolean = false,
     val color: String? = null,
     val model: ModelRef? = null,
+    val source: String? = null,
 )
 
 @Serializable

@@ -136,6 +136,9 @@ fun ChatScreen(
     val modelName = currentModel?.let { ref ->
         state.models.firstOrNull { it.id == ref.id && it.providerID == ref.providerID }?.name?.ifBlank { null } ?: ref.id
     } ?: "Standard model"
+    val modes = state.agents.filter {
+        if (openCode) !it.hidden && it.mode != "subagent" && it.id != "claude" else it.source == "claude-code" && it.id.startsWith("claude:")
+    }
     val modeName = state.currentAgentId?.let { id -> state.agents.firstOrNull { it.id == id }?.name?.ifBlank { null } ?: id } ?: "Mode"
 
     val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -411,7 +414,8 @@ fun ChatScreen(
                                 Icon(AppIcons.Attach, contentDescription = "Attach a file", tint = scheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
                             }
                             Row(modifier = Modifier.weight(1f)) {
-                                if (openCode) Picker(modeName, "Mode") { showAgentPicker = true }
+                                // A chat that runs in a terminal gets its mode there.
+                                if (modes.isNotEmpty() && (openCode || session?.terminal != true)) Picker(modeName, "Mode") { showAgentPicker = true }
                                 Picker(modelName + (currentModel?.variant?.let { " $it" } ?: ""), "Model", Modifier.weight(1f, fill = false)) { showModelPicker = true }
                             }
                             Spacer(Modifier.width(6.dp))
@@ -457,7 +461,7 @@ fun ChatScreen(
     )
     if (showDiff) DiffSheet(onDismiss = { showDiff = false }, loadDiff = { viewModel.loadDiff() })
     if (showAgentPicker) AgentPicker(
-        agents = state.agents.filter { !it.hidden && it.mode != "subagent" && it.id != "claude" },
+        agents = modes,
         selected = state.currentAgentId,
         onDismiss = { showAgentPicker = false },
     ) {

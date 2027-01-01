@@ -84,6 +84,11 @@ fun NewChatScreen(
     val source = pickedSource?.takeIf { it in sources.map { entry -> entry.first } } ?: sources.firstOrNull()?.first
     var mode by rememberSaveable { mutableStateOf<String?>(null) }
     val currentMode = mode ?: modes.firstOrNull { it.id == "build" }?.id ?: modes.firstOrNull()?.id
+    val claudeModes = remember(state.agents) { state.agents.filter { it.id.startsWith("claude:") } }
+    // Like the last Claude Code chat, except that skipping all checks has to be chosen each time.
+    var claudeMode by rememberSaveable {
+        mutableStateOf(state.sessions.filter { it.source == "claude-code" }.maxByOrNull { it.time.updated }?.agent?.takeIf { it != "claude:bypassPermissions" })
+    }
     var projectId by rememberSaveable { mutableStateOf(startProject ?: last?.projectID) }
     val project = projects.firstOrNull { it.id == projectId } ?: projects.firstOrNull()
     var model by remember(source) { mutableStateOf<ModelRef?>(null) }
@@ -146,6 +151,11 @@ fun NewChatScreen(
                         modes.forEach { FilterChip(selected = it.id == currentMode, onClick = { mode = it.id }, label = { Text(it.name.ifBlank { it.id }) }) }
                     }
                 }
+                if (source == "claude-code" && claudeModes.isNotEmpty()) {
+                    Row(modifier = Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        claudeModes.forEach { FilterChip(selected = it.id == claudeMode, onClick = { claudeMode = it.id }, label = { Text(it.name) }) }
+                    }
+                }
                 Label("Project")
                 Choice(
                     title = project?.label ?: "No project found",
@@ -164,7 +174,7 @@ fun NewChatScreen(
                 onClick = {
                     val folder = project?.canonical ?: return@Button
                     busy = true
-                    val agent = if (source == "claude-code") "claude" else currentMode.orEmpty()
+                    val agent = if (source == "claude-code") claudeMode ?: "claude" else currentMode.orEmpty()
                     onStart(folder, agent, model, text.trim()) { started -> if (!started) busy = false }
                 },
                 enabled = !busy && project != null && source != null && text.isNotBlank(),

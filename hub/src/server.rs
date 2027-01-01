@@ -21,7 +21,7 @@ use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
 
 use crate::{
     Hub, system,
-    claude::{Fail, PREFIX},
+    claude::{Fail, MODE, MODES, PREFIX},
     transcript::PROVIDER,
 };
 
@@ -144,6 +144,10 @@ async fn route(hub: Arc<Hub>, request: Request, path: &str) -> Result<Response, 
         ["agent"] if get => {
             let mut all = loaded(&hub, &full).await;
             all.push(json!({ "id": "claude", "name": "Claude Code", "description": "Starts a Claude Code chat in this folder", "mode": "primary", "source": PROVIDER }));
+            all.extend(MODES.iter().map(|(id, name, description)| {
+                // "subagent" keeps them out of the pickers of app versions that do not know them.
+                json!({ "id": format!("{MODE}{id}"), "name": name, "description": description, "mode": "subagent", "source": PROVIDER })
+            }));
             return Ok(ok(json!({ "data": all })));
         }
         ["model"] if get => {
@@ -259,6 +263,10 @@ async fn claude(hub: &Hub, method: &Method, id: &str, rest: &[&str], body: &Valu
             Ok(ok(claude.prompt(id, text, &files)?))
         }
         ("POST", ["interrupt"]) => claude.interrupt(id).and_then(|()| done()),
+        ("POST", ["agent"]) => {
+            let mode = body["agent"].as_str().and_then(|a| a.strip_prefix(MODE)).unwrap_or("");
+            claude.set_mode(id, mode).and_then(|()| done())
+        }
         ("POST", ["model"]) => claude.set_model(id, body["model"]["id"].as_str().unwrap_or("")).and_then(|()| done()),
         ("POST", ["permission", ask, "reply"]) => claude.decide(ask, body["decision"].as_str().unwrap_or("")).and_then(|()| done()),
         ("POST", ["form", ask, "reply"]) => claude.fill(ask, Some(&body["answer"])).and_then(|()| done()),

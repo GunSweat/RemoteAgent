@@ -47,12 +47,26 @@ fn no<T>(status: u16, message: &str) -> Result<T, Fail> {
 }
 
 /// What the phone changed about a chat. Claude Code's own files stay untouched.
+/// Claude Code's permission modes, the way the app shows them.
+pub const MODES: [(&str, &str, &str); 6] = [
+    ("default", "Ask first", "Asks before it runs commands or changes files"),
+    ("acceptEdits", "Accept edits", "Changes files on its own, asks before commands"),
+    ("plan", "Plan", "Reads and makes a plan, changes nothing"),
+    ("auto", "Auto", "Works on its own, Claude checks risky actions first"),
+    ("dontAsk", "Don't ask", "Does only what is already allowed, refuses the rest"),
+    ("bypassPermissions", "Bypass permissions", "Does everything without any check. Be careful"),
+];
+/// What the app sends back for a mode, for example `claude:auto`.
+pub const MODE: &str = "claude:";
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Prefs {
     titles: HashMap<String, String>,
     models: HashMap<String, String>,
     hidden: BTreeSet<String>,
+    /// The permission mode chosen for a chat.
+    modes: HashMap<String, String>,
 }
 
 struct Terminal {
@@ -157,9 +171,21 @@ impl Claude {
             }
         }
         for (id, chat) in &mut inner.chats {
-            let (was_real, title) = (chat.is_real(), chat.title().map(str::to_string));
+            let (was_real, title, model) = (chat.is_real(), chat.title().map(str::to_string), chat.model.clone());
             if chat.read().unwrap_or(false) && chat.is_real() && (!was_real || chat.title() != title.as_deref()) {
                 self.bus.emit("session.updated", json!({ "sessionID": format!("{PREFIX}{id}") }));
+            }
+            // The model was changed in the terminal. The phone goes on with the same one.
+            if terminals.contains_key(id)
+                && chat.model != model
+                && let Some(model) = chat.model.as_deref().map(family)
+            {
+                if inner.prefs.models.get(id).is_some_and(|m| m != model) {
+                    inner.prefs.models.insert(id.clone(), model.into());
+                    let _ = self.save(&inner.prefs);
+                }
+                let model = json!({ "id": model, "providerID": PROVIDER });
+                self.bus.emit("session.model.selected", json!({ "sessionID": format!("{PREFIX}{id}"), "model": model }));
             }
         }
         inner.open.retain(|id, (_, used)| used.elapsed() < KEEP_OPEN || inner.runners.contains_key(id));
@@ -324,6 +350,25 @@ impl Claude {
         Ok(())
     }
 
+    pub fn set_mode(&self, id: &str, mode: &str) -> Result<(), Fail> {
+        if !MODES.iter().any(|(known, ..)| *known == mode) {
+            return no(400, "Unknown mode");
+        }
+        let mut inner = self.inner.lock().unwrap();
+        if inner.terminals.contains_key(id) {
+            return no(409, "This chat is open in a terminal, change the mode there with Shift+Tab");
+        }
+        inner.prefs.modes.insert(id.into(), mode.into());
+        self.save(&inner.prefs)?;
+        // A running answer follows at once.
+        if let Some(runner) = inner.runners.get(id) {
+            let _ = runner.input.send(json!({ "type": "control_request", "request_id": uuid::Uuid::new_v4().to_string(),
+                "request": { "subtype": "set_permission_mode", "mode": mode } }));
+        }
+        self.bus.emit("session.agent.selected", json!({ "sessionID": format!("{PREFIX}{id}"), "agent": format!("{MODE}{mode}") }));
+        Ok(())
+    }
+
     fn save(&self, prefs: &Prefs) -> Result<()> {
         write_private(&self.prefs_file, &serde_json::to_vec_pretty(prefs)?)
     }
@@ -378,6 +423,9 @@ impl Claude {
             .kill_on_drop(true);
         if let Some(model) = inner.prefs.models.get(id) {
             command.args(["--model", model]);
+        }
+        if let Some(mode) = inner.prefs.modes.get(id) {
+            command.args(["--permission-mode", mode]);
         }
         // Do not look like a part of another Claude Code chat when started from one.
         for (key, _) in std::env::vars_os() {
@@ -676,6 +724,11 @@ fn open<'a>(inner: &'a mut Inner, id: &str) -> Option<&'a Chat> {
     Some(chat)
 }
 
+/// "claude-opus-5-6" and "opus" are the same choice in the app.
+fn family(model: &str) -> &str {
+    ["opus", "sonnet", "haiku", "fable"].into_iter().find(|name| model.contains(name)).unwrap_or(model)
+}
+
 fn info(inner: &Inner, id: &str) -> Option<Value> {
     let chat = inner.chats.get(id).filter(|c| c.is_real());
     let draft = inner.drafts.get(id);
@@ -685,10 +738,14 @@ fn info(inner: &Inner, id: &str) -> Option<Value> {
         _ => return None,
     };
     let terminal = inner.terminals.get(id);
-    let model = inner.prefs.models.get(id).cloned().or_else(|| chat.and_then(|c| c.model.clone()));
+    let chosen = inner.prefs.models.get(id).cloned();
+    let used = chat.and_then(|c| c.model.as_deref().map(|m| family(m).to_string()));
+    // In a terminal the model is chosen there.
+    let model = if terminal.is_some() { used.or(chosen) } else { chosen.or(used) };
+    let agent = inner.prefs.modes.get(id).map_or_else(|| "claude".to_string(), |mode| format!("{MODE}{mode}"));
     Some(json!({
         "id": format!("{PREFIX}{id}"),
-        "agent": "claude",
+        "agent": agent,
         "source": PROVIDER,
         "title": inner.prefs.titles.get(id).cloned().or(title),
         "model": model.map(|m| json!({ "id": m, "providerID": PROVIDER })),

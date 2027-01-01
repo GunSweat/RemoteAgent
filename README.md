@@ -50,6 +50,8 @@ remoteagent pair
 
 Scan the code with the app. It works once and for five minutes.
 
+**Claude Code modes:** every Claude Code chat has a **Mode** button (Ask first, Accept edits, Plan, Auto, Don't ask, Bypass permissions). In Auto it works without asking for each step. A chat that runs in a terminal gets its mode there, with Shift+Tab.
+
 ## Commands
 
 | Command                   | What it does                                            |

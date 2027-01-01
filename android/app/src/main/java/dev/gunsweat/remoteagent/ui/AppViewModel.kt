@@ -910,10 +910,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val currentApi = api ?: return onResult(false)
         viewModelScope.launch {
             safeCall {
-                val created = currentApi.createSession(null, agent, model, directory).data
+                // A Claude Code mode is set after the chat exists.
+                val mode = agent.takeIf { it.startsWith("claude:") }
+                val created = currentApi.createSession(null, if (mode != null) "claude" else agent, model, directory).data
                 // Claude Code chats take their model separately.
                 if (model != null && !created.isOpenCode) currentApi.switchModel(created.id, model)
-                if (model != null) created.copy(model = model) else created
+                if (mode != null) currentApi.switchAgent(created.id, mode)
+                created.copy(model = model ?: created.model, agent = mode ?: created.agent)
             }.onSuccess { session ->
                 _state.update { s -> s.copy(sessions = listOf(session) + s.sessions.filterNot { it.id == session.id }) }
                 openSession(session.id)

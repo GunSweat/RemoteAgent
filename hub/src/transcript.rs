@@ -199,6 +199,13 @@ impl Chat {
         if words.starts_with("[Request interrupted by user") {
             return self.push(json!({ "id": row["uuid"], "type": "idle", "outcome": "interrupted", "time": { "created": time } })) | changed;
         }
+        // "/model" in the terminal shows before the next answer does.
+        if let Some(said) = words.strip_prefix("<local-command-stdout>Set model to ") {
+            let said = said.to_lowercase();
+            if let Some(model) = ["opus", "sonnet", "haiku", "fable"].into_iter().find(|name| said.contains(name)) {
+                self.model = Some(model.into());
+            }
+        }
         match typed(&words) {
             Some(words) => self.person(row["uuid"].as_str().unwrap_or(""), words, files, time),
             None if !files.is_empty() => self.person(row["uuid"].as_str().unwrap_or(""), String::new(), files, time),

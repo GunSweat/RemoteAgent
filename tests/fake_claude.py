@@ -12,6 +12,8 @@ def send(message):
 
 def main():
     args = sys.argv[1:]
+    with open(os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "args.txt"), "a", encoding="utf-8") as file:
+        file.write(" ".join(args) + "\n")
     flag = "--session-id" if "--session-id" in args else "--resume"
     chat = args[args.index(flag) + 1]
     folder = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects", "test")

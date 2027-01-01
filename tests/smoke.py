@@ -140,12 +140,33 @@ try:
     call("POST", f"/api/session/{chat}/permission/{asked['data']['id']}/reply", {"decision": "reject"})
     check("refused", wait(lambda: event("session.execution.succeeded")) and event("session.text.delta")["data"]["delta"] == "deny", events)
 
+    modes = [a["id"] for a in call("GET", "/api/agent")[1]["data"] if a.get("source") == "claude-code"]
+    check("claude modes", "claude:auto" in modes and "claude:bypassPermissions" in modes, modes)
+    check("unknown mode refused", call("POST", f"/api/session/{chat}/agent", {"agent": "claude:root"})[0] == 400)
+    check("mode chosen", call("POST", f"/api/session/{chat}/agent", {"agent": "claude:auto"})[0] == 200)
+    check("mode kept", call("GET", f"/api/session/{chat}")[1]["data"]["agent"] == "claude:auto")
+    events.clear()
+    call("POST", f"/api/session/{chat}/prompt", {"text": "in auto"})
+    asked = wait(lambda: event("permission.asked"))
+    call("POST", f"/api/session/{chat}/permission/{asked['data']['id']}/reply", {"decision": "once"})
+    wait(lambda: event("session.execution.succeeded"))
+    with open(os.path.join(config, "args.txt"), encoding="utf-8") as file:
+        check("claude starts in that mode", "--permission-mode auto" in file.read().splitlines()[-1])
+
     # An open terminal: this script plays Claude Code and starts the channel like it does.
     terminal = os.path.join(config, "sessions", f"{os.getpid()}.json")
     with open(terminal, "w") as file:
         json.dump({"pid": os.getpid(), "sessionId": chat.removeprefix("claude_"), "kind": "interactive", "status": "idle"}, file)
     check("terminal found", wait(lambda: call("GET", f"/api/session/{chat}")[1]["data"]["terminal"]))
     check("open chat is protected", call("POST", f"/api/session/{chat}/prompt", {"text": "x"})[0] == 409)
+    events.clear()
+    folder = os.path.join(config, "projects", "test", chat.removeprefix("claude_") + ".jsonl")
+    with open(folder, "a", encoding="utf-8") as file:
+        said = "<local-command-stdout>Set model to `Sonnet 5.6`</local-command-stdout>"
+        file.write(json.dumps({"type": "user", "uuid": "m", "timestamp": "2027-01-01T00:00:00.000Z", "message": {"role": "user", "content": said}}) + "\n")
+    changed = wait(lambda: event("session.model.selected"))
+    check("model from the terminal", changed and changed["data"]["model"]["id"] == "sonnet", events)
+    check("chat shows it", call("GET", f"/api/session/{chat}")[1]["data"]["model"]["id"] == "sonnet")
     channel = subprocess.Popen([program, "claude-channel"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
     children.append(channel)
     channel.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}) + "\n")
