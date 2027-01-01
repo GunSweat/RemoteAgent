@@ -234,6 +234,10 @@ try:
     server = subprocess.Popen([program, "host", "claude", "--workspace", workspace, "--port", "47655", "--no-tunnel"],
                               env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace")
     children.append(server)
+    # Read all along: the code it prints does not fit into a small pipe, and the server would wait.
+    printed = []
+    reading = threading.Thread(target=lambda: printed.extend(server.stdout), daemon=True)
+    reading.start()
     wait(lambda: cli("status").returncode == 0)
     link = pair()
     folders = [p["canonical"] for p in call("GET", "/api/project")[1]]
@@ -243,7 +247,8 @@ try:
     check("chat on the server", status == 200 and hosted["data"]["location"]["directory"].endswith("website"), hosted)
     cli("stop")
     server.wait(5)
-    check("first code is shown", "/auth/connect/" in server.stdout.read())
+    reading.join(5)
+    check("first code is shown", any("/auth/connect/" in line for line in printed))
     print("all good")
 finally:
     for child in children:
