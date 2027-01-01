@@ -1,0 +1,15 @@
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+.DS_Store
+.kotlin/
+
+# The signing key never belongs in the repository.
+keystore.properties
+keystore/
+*.jks
+*.keystore
+*.apk

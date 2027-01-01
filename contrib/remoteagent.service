@@ -1,0 +1,16 @@
+# Starts RemoteAgent when you log in:
+#   mkdir -p ~/.config/systemd/user
+#   cp contrib/remoteagent.service ~/.config/systemd/user/
+#   systemctl --user enable --now remoteagent
+[Unit]
+Description=RemoteAgent
+
+[Service]
+ExecStart=%h/.cargo/bin/remoteagent
+# Claude Code is usually installed here
+Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

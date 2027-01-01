@@ -1,0 +1,242 @@
+//! RemoteAgent: the chats of your coding agents, on your phone.
+
+mod auth;
+mod channel;
+mod claude;
+mod control;
+mod opencode;
+mod server;
+mod transcript;
+
+use std::{path::PathBuf, sync::Arc};
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
+use serde_json::{Value, json};
+use tokio::sync::broadcast;
+
+#[derive(Parser)]
+#[command(version, about = "Brings the chats of your coding agents to your phone")]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the program (the default). Keep it running while you want to use the phone.
+    Run {
+        /// Local port
+        #[arg(long, default_value_t = 47610)]
+        port: u16,
+        /// Do not open an OpenTunnel address
+        #[arg(long)]
+        no_tunnel: bool,
+        /// Address under which phones reach this computer, if you do not use OpenTunnel
+        #[arg(long)]
+        public_url: Option<String>,
+    },
+    /// Show a QR code that connects one phone
+    Pair,
+    /// Show what is connected
+    Status,
+    /// List the paired phones
+    Devices,
+    /// Remove a paired phone. It is locked out at once.
+    Remove { id: String },
+    /// Start Claude Code so that the phone can write into this chat
+    Claude {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// The connection between Claude Code and RemoteAgent, started by Claude Code
+    #[command(hide = true)]
+    ClaudeChannel,
+}
+
+/// Live events for all connected phones.
+#[derive(Clone)]
+pub struct Bus(broadcast::Sender<Arc<Value>>);
+
+impl Default for Bus {
+    fn default() -> Self {
+        Self(broadcast::channel(4096).0)
+    }
+}
+
+impl Bus {
+    pub fn send(&self, event: Value) {
+        let _ = self.0.send(Arc::new(event));
+    }
+    pub fn emit(&self, kind: &str, data: Value) {
+        self.send(json!({ "type": kind, "created": now(), "data": data }));
+    }
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<Value>> {
+        self.0.subscribe()
+    }
+}
+
+pub struct Hub {
+    pub auth: auth::Auth,
+    pub bus: Bus,
+    pub opencode: opencode::OpenCode,
+    pub claude: Arc<claude::Claude>,
+    pub address: tokio::sync::watch::Sender<Option<String>>,
+}
+
+pub fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+pub fn home() -> PathBuf {
+    dirs::home_dir().expect("no home directory")
+}
+
+fn data_dir() -> Result<PathBuf> {
+    let dir = dirs::data_local_dir().context("no data directory")?.join("remoteagent");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    match Cli::parse().command.unwrap_or(Command::Run { port: 47610, no_tunnel: false, public_url: None }) {
+        Command::Run { port, no_tunnel, public_url } => run(port, no_tunnel, public_url).await,
+        Command::Pair => {
+            let answer = control::ask(json!({ "cmd": "pair" })).await?;
+            let link = answer["link"].as_str().context("no link")?;
+            let code = qrcode::QrCode::new(link)?;
+            println!("{}", code.render::<qrcode::render::unicode::Dense1x2>().build());
+            println!("Scan this with the RemoteAgent app, or paste the link there:\n\n  {link}\n");
+            println!("It works once and for 5 minutes. A paired phone can run commands on this");
+            println!("computer through your agents, so do not share it.");
+            Ok(())
+        }
+        Command::Status => {
+            let s = control::ask(json!({ "cmd": "status" })).await?;
+            let yes = |key: &str| if s[key] == true { "connected" } else { "not running" };
+            println!("Address      {}", s["address"].as_str().unwrap_or("not ready yet"));
+            println!("OpenCode     {}", yes("opencode"));
+            println!("Claude Code  {} chats, {} open in a terminal", s["claudeChats"], s["claudeOpen"]);
+            println!("Phones       {}", s["devices"]);
+            Ok(())
+        }
+        Command::Devices => {
+            let answer = control::ask(json!({ "cmd": "devices" })).await?;
+            let devices = answer["devices"].as_array().cloned().unwrap_or_default();
+            if devices.is_empty() {
+                println!("No phone is paired. Run `remoteagent pair`.");
+            }
+            for d in devices {
+                let minutes = now().saturating_sub(d["seen"].as_u64().unwrap_or(0)) / 60_000;
+                println!("{}  {}  (last seen {minutes} min ago)", d["id"].as_str().unwrap_or(""), d["name"].as_str().unwrap_or(""));
+            }
+            Ok(())
+        }
+        Command::Remove { id } => {
+            let answer = control::ask(json!({ "cmd": "remove", "id": id })).await?;
+            if answer["removed"] != true {
+                bail!("there is no phone with this id, see `remoteagent devices`");
+            }
+            println!("Removed.");
+            Ok(())
+        }
+        Command::Claude { args } => channel::start_claude(args),
+        Command::ClaudeChannel => channel::serve().await,
+    }
+}
+
+async fn run(port: u16, no_tunnel: bool, public_url: Option<String>) -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "remoteagent=info,warn".into()))
+        .with_target(false)
+        .init();
+    // Shared by the tunnel and the HTTP client, needed before either is created.
+    // The tunnel library uses ring as well.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let data = data_dir()?;
+    let control = control::bind().await?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .with_context(|| format!("port {port} is in use, choose another one with --port"))?;
+    let port = listener.local_addr()?.port();
+
+    let bus = Bus::default();
+    let hub = Arc::new(Hub {
+        auth: auth::Auth::load(&data)?,
+        opencode: opencode::OpenCode::new(),
+        claude: claude::Claude::new(&data, bus.clone())?,
+        bus,
+        address: tokio::sync::watch::channel(None).0,
+    });
+
+    tokio::spawn(control::serve(control, hub.clone()));
+    tokio::spawn(hub.claude.clone().watch());
+    tokio::spawn({
+        let hub = hub.clone();
+        async move { hub.opencode.follow(hub.bus.clone()).await }
+    });
+    if let Some(url) = public_url {
+        hub.address.send_replace(Some(url.trim_end_matches('/').to_string()));
+    } else if no_tunnel {
+        hub.address.send_replace(Some(format!("http://127.0.0.1:{port}")));
+    } else {
+        tokio::spawn(tunnel(data, port, hub.clone()));
+    }
+
+    tracing::info!("running, connect a phone with `remoteagent pair`");
+    let server = axum::serve(listener, server::router(hub.clone()));
+    tokio::select! {
+        result = server => result?,
+        _ = tokio::signal::ctrl_c() => {}
+        _ = terminated() => {}
+    }
+    hub.claude.stop_all().await;
+    control::cleanup();
+    Ok(())
+}
+
+async fn terminated() {
+    if let Ok(mut signal) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        signal.recv().await;
+    }
+}
+
+/// Keeps the OpenTunnel address open. TLS ends in this process, the service only sees encrypted data.
+async fn tunnel(data: PathBuf, port: u16, hub: Arc<Hub>) {
+    loop {
+        match tunnel_once(&data, port, &hub).await {
+            Ok(()) => tracing::warn!("the tunnel was closed, opening it again"),
+            Err(e) => tracing::warn!("no tunnel: {e:#}, trying again in 20 seconds"),
+        }
+        hub.address.send_replace(None);
+        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+    }
+}
+
+async fn tunnel_once(data: &std::path::Path, port: u16, hub: &Hub) -> Result<()> {
+    // The route name never shows up in public certificate lists, so keep a random one.
+    let file = data.join("route");
+    let route = match std::fs::read_to_string(&file) {
+        Ok(name) if name.len() == 16 => name,
+        _ => {
+            let name: String = auth::secret().bytes().take(16).map(|b| char::from(b"abcdefghijklmnop"[(b % 16) as usize])).collect();
+            auth::write_private(&file, name.as_bytes())?;
+            name
+        }
+    };
+    let client = opentunnel::Client::new(opentunnel::ClientOptions {
+        storage: Some(opentunnel::Storage::at(data.join("tunnel"))),
+        ..Default::default()
+    });
+    let identity = client.ensure("default").await?;
+    let routes = [(route.clone(), format!("127.0.0.1:{port}").as_str().into())].into();
+    let mut tunnel = client.connect("default", routes)?;
+    tunnel.ready().await?;
+    let address = format!("https://{route}.{}", identity.hostname);
+    tracing::info!("the tunnel is open");
+    hub.address.send_replace(Some(address));
+    tunnel.wait().await?;
+    Ok(())
+}
