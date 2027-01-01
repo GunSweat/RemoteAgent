@@ -41,6 +41,8 @@ data class AppUiState(
     val retryAt: Long? = null,
     val retryMessage: String? = null,
     val notice: Notice? = null,
+    /** A message that could not be sent, to be put back into the text field. */
+    val draft: String? = null,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
 ) {
     val selectedSession: SessionInfo?

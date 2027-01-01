@@ -125,8 +125,7 @@ async fn main() -> Result<()> {
         Command::Pair => {
             let answer = control::ask(json!({ "cmd": "pair" })).await?;
             let link = answer["link"].as_str().context("no link")?;
-            let code = qrcode::QrCode::new(link)?;
-            println!("{}", code.render::<qrcode::render::unicode::Dense1x2>().build());
+            println!("{}", qr(link)?);
             println!("Scan this with the RemoteAgent app, or paste the link there:\n\n  {link}\n");
             println!("It works once and for 5 minutes. A paired phone can run commands on this");
             println!("computer through your agents, so do not share it.");
@@ -164,6 +163,29 @@ async fn main() -> Result<()> {
         Command::Claude { args } => channel::start_claude(args),
         Command::ClaudeChannel => channel::serve().await,
     }
+}
+
+/// The link as a QR code for the terminal. It brings its own black and white: in the colours of a
+/// dark terminal the code would be inverted, and many scanners cannot read that.
+fn qr(link: &str) -> Result<String> {
+    const BORDER: usize = 4;
+    let code = qrcode::QrCode::with_error_correction_level(link, qrcode::EcLevel::L)?;
+    let (width, modules) = (code.width(), code.to_colors());
+    let size = width + 2 * BORDER;
+    let shade = |x: usize, y: usize| {
+        let inside = (BORDER..BORDER + width).contains(&x) && (BORDER..BORDER + width).contains(&y);
+        if inside && modules[(y - BORDER) * width + x - BORDER] == qrcode::Color::Dark { 0 } else { 255 }
+    };
+    let mut text = String::new();
+    for y in (0..size).step_by(2) {
+        for x in 0..size {
+            // Each character shows two modules, the upper one in the text colour.
+            let (up, down) = (shade(x, y), if y + 1 < size { shade(x, y + 1) } else { 255 });
+            text += &format!("\x1b[38;2;{up};{up};{up};48;2;{down};{down};{down}m▀");
+        }
+        text += "\x1b[0m\n";
+    }
+    Ok(text)
 }
 
 async fn run(port: u16, no_tunnel: bool, public_url: Option<String>) -> Result<()> {
@@ -255,4 +277,16 @@ async fn tunnel_once(data: &std::path::Path, port: u16, hub: &Hub) -> Result<()>
     hub.address.send_replace(Some(address));
     tunnel.wait().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_code_has_a_white_border_and_its_own_colours() {
+        let text = super::qr("https://example.com/auth/connect/abc").unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[..2].iter().all(|l| !l.contains(";0;0;0")));
+        assert!(lines[2].contains("38;2;0;0;0"));
+        assert!(lines.iter().all(|l| l.ends_with("\x1b[0m") && l.starts_with("\x1b[38;2;255;255;255")));
+    }
 }

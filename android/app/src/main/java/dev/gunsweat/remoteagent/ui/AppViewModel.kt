@@ -353,7 +353,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     throw ce
                 } catch (t: Throwable) {
                     if (t is ApiException && t.unauthorized) {
-                        forceDisconnect("Your session expired. Paste a fresh pairing link to reconnect.", input = base)
+                        forceDisconnect("This phone is no longer connected. Scan a new code.", input = base)
                         return@launch
                     }
                 }
@@ -478,7 +478,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     _state.update { s ->
                         s.copy(permissions = s.permissions.filterNot { it.id == request.id } + request)
                     }
-                    if (request.sessionID == _state.value.selectedSessionId) showNotice("Permission requested")
+                    if (request.sessionID == _state.value.selectedSessionId) Unit
                     else refreshSessionsDebounced()
                 }
             }
@@ -491,7 +491,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val formElement = data["form"] ?: data
                 runCatching { json.decodeFromJsonElement(FormInfo.serializer(), formElement) }.getOrNull()?.let { form ->
                     _state.update { s -> s.copy(forms = s.forms.filterNot { it.id == form.id } + form) }
-                    if (form.sessionID == _state.value.selectedSessionId) showNotice("The agent asked a question")
+                    if (form.sessionID == _state.value.selectedSessionId) Unit
                 }
             }
             "form.replied", "form.cancelled" -> {
@@ -603,7 +603,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val firstFailure = listOf<Result<*>>(projectsD.await(), sessionsD.await(), activeD.await(), agentsD.await(), modelsD.await(), defaultModelD.await(), commandsD.await(), permissionsD.await(), formsD.await())
                 .firstOrNull { it.isFailure }?.exceptionOrNull()
             if (firstFailure.isUnauthorized()) {
-                forceDisconnect("Your session expired. Paste a fresh pairing link to reconnect.", input = currentApi.baseUrl)
+                forceDisconnect("This phone is no longer connected. Scan a new code.", input = currentApi.baseUrl)
                 return@launch
             }
             val projects = projectsD.await().getOrElse { _state.value.projects }
@@ -684,7 +684,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }.onFailure { t ->
-                if (t.isUnauthorized()) forceDisconnect("Your session expired. Paste a fresh pairing link to reconnect.", input = currentApi.baseUrl)
+                if (t.isUnauthorized()) forceDisconnect("This phone is no longer connected. Scan a new code.", input = currentApi.baseUrl)
             }
         }
     }
@@ -765,7 +765,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (generation != sessionGeneration) return@launch
             val detailFailure = detail.exceptionOrNull() ?: messages.exceptionOrNull()
             if (detailFailure.isUnauthorized()) {
-                forceDisconnect("Your session expired. Paste a fresh pairing link to reconnect.", input = currentApi.baseUrl)
+                forceDisconnect("This phone is no longer connected. Scan a new code.", input = currentApi.baseUrl)
                 return@launch
             }
             val freshSession = detail.getOrNull()?.data
@@ -862,7 +862,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.onFailure { t ->
                 _state.update { it.copy(loadingOlder = false) }
-                if (t.isUnauthorized()) forceDisconnect("Your session expired. Paste a fresh pairing link to reconnect.", input = currentApi.baseUrl)
+                if (t.isUnauthorized()) forceDisconnect("This phone is no longer connected. Scan a new code.", input = currentApi.baseUrl)
                 else showNotice("Couldn't load older messages: ${friendlyError(t)}")
             }
         }
@@ -894,7 +894,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 resolveCurrentSelectionFromDefaults()
             }.onFailure { t ->
-                if (t.isUnauthorized()) forceDisconnect("Your session expired. Paste a fresh pairing link to reconnect.", input = currentApi.baseUrl)
+                if (t.isUnauthorized()) forceDisconnect("This phone is no longer connected. Scan a new code.", input = currentApi.baseUrl)
             }
         }
     }
@@ -905,22 +905,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (_state.value.selectedSessionId != null) reloadCurrentMessages(clearLive = false)
     }
 
-    fun createSession(directory: String, title: String?, agent: String?, onResult: (Boolean) -> Unit) {
+    /** Creates a chat and sends the first message. */
+    fun startChat(directory: String, agent: String, model: ModelRef?, text: String, onResult: (Boolean) -> Unit) {
         val currentApi = api ?: return onResult(false)
         viewModelScope.launch {
-            val result = safeCall { currentApi.createSession(title, agent, null, directory) }
-            result.onSuccess { response ->
-                val session = response.data
+            safeCall {
+                val created = currentApi.createSession(null, agent, model, directory).data
+                // Claude Code chats take their model separately.
+                if (model != null && !created.isOpenCode) currentApi.switchModel(created.id, model)
+                if (model != null) created.copy(model = model) else created
+            }.onSuccess { session ->
                 _state.update { s -> s.copy(sessions = listOf(session) + s.sessions.filterNot { it.id == session.id }) }
                 openSession(session.id)
                 onResult(true)
+                // The message must not be overwritten by the still empty chat.
+                messagesJob?.join()
+                sendPrompt(text, emptyList()) { _state.update { it.copy(draft = text) } }
             }.onFailure { t ->
-                if (t.isUnauthorized()) forceDisconnect("Your session expired. Paste a fresh pairing link to reconnect.", input = currentApi.baseUrl)
-                else showNotice("Couldn't create session: ${friendlyError(t)}")
+                if (t.isUnauthorized()) forceDisconnect("This phone is no longer connected. Scan a new code.", input = currentApi.baseUrl)
+                else showNotice("The chat could not be started: ${friendlyError(t)}")
                 onResult(false)
             }
         }
     }
+
+    fun clearDraft() = _state.update { it.copy(draft = null) }
 
     fun renameSession(sessionId: String, title: String) {
         val currentApi = api ?: return
@@ -928,7 +937,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { s -> s.copy(sessions = s.sessions.map { if (it.id == sessionId) it.copy(title = title.trim()) else it }) }
         viewModelScope.launch {
             safeCall { currentApi.updateSession(sessionId, title = title.trim()) }.onFailure { t ->
-                if (t.isUnauthorized()) forceDisconnect("Your session expired. Paste a fresh pairing link to reconnect.", input = currentApi.baseUrl)
+                if (t.isUnauthorized()) forceDisconnect("This phone is no longer connected. Scan a new code.", input = currentApi.baseUrl)
                 else {
                     showNotice("Rename failed: ${friendlyError(t)}")
                     refreshSessionsOnly()
@@ -943,9 +952,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             safeCall { currentApi.deleteSession(sessionId) }.onSuccess {
                 _state.update { s -> s.copy(sessions = s.sessions.filterNot { it.id == sessionId }, activeSessionIds = s.activeSessionIds - sessionId) }
                 if (_state.value.selectedSessionId == sessionId) clearSelectedSession()
-                showNotice("Session deleted")
+                showNotice("Chat deleted")
             }.onFailure { t ->
-                if (t.isUnauthorized()) forceDisconnect("Your session expired. Paste a fresh pairing link to reconnect.", input = currentApi.baseUrl)
+                if (t.isUnauthorized()) forceDisconnect("This phone is no longer connected. Scan a new code.", input = currentApi.baseUrl)
                 else showNotice("Delete failed: ${friendlyError(t)}")
             }
         }
@@ -957,9 +966,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             safeCall { currentApi.updateSession(sessionId, archived = true) }.onSuccess {
                 _state.update { s -> s.copy(sessions = s.sessions.filterNot { it.id == sessionId }) }
                 if (_state.value.selectedSessionId == sessionId) clearSelectedSession()
-                showNotice("Session archived")
+                showNotice("Chat removed from the list")
             }.onFailure { t ->
-                if (t.isUnauthorized()) forceDisconnect("Your session expired. Paste a fresh pairing link to reconnect.", input = currentApi.baseUrl)
+                if (t.isUnauthorized()) forceDisconnect("This phone is no longer connected. Scan a new code.", input = currentApi.baseUrl)
                 else showNotice("Archive failed: ${friendlyError(t)}")
             }
         }
@@ -972,9 +981,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val forked = response.data
                 _state.update { s -> s.copy(sessions = listOf(forked) + s.sessions.filterNot { it.id == forked.id }) }
                 openSession(forked.id)
-                showNotice("Forked into a new session")
+                showNotice("This is the copy")
             }.onFailure { t ->
-                if (t.isUnauthorized()) forceDisconnect("Your session expired. Paste a fresh pairing link to reconnect.", input = currentApi.baseUrl)
+                if (t.isUnauthorized()) forceDisconnect("This phone is no longer connected. Scan a new code.", input = currentApi.baseUrl)
                 else showNotice("Fork failed: ${friendlyError(t)}")
             }
         }
@@ -987,7 +996,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 showNotice("Compacting conversation…")
                 _state.update { it.copy(activeSessionIds = it.activeSessionIds + sessionId) }
             }.onFailure { t ->
-                if (t.isUnauthorized()) forceDisconnect("Your session expired. Paste a fresh pairing link to reconnect.", input = currentApi.baseUrl)
+                if (t.isUnauthorized()) forceDisconnect("This phone is no longer connected. Scan a new code.", input = currentApi.baseUrl)
                 else showNotice("Compaction failed: ${friendlyError(t)}")
             }
         }
@@ -1016,7 +1025,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }.onFailure { t ->
-                if (t.isUnauthorized()) forceDisconnect("Your session expired. Paste a fresh pairing link to reconnect.", input = currentApi.baseUrl)
+                if (t.isUnauthorized()) forceDisconnect("This phone is no longer connected. Scan a new code.", input = currentApi.baseUrl)
                 else {
                     showNotice("Couldn't send: ${friendlyError(t)}")
                     onFailure()
@@ -1030,7 +1039,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val currentApi = api ?: return
         viewModelScope.launch {
             safeCall { currentApi.runCommand(sid, name, arguments) }.onFailure { t ->
-                if (t.isUnauthorized()) forceDisconnect("Your session expired. Paste a fresh pairing link to reconnect.", input = currentApi.baseUrl)
+                if (t.isUnauthorized()) forceDisconnect("This phone is no longer connected. Scan a new code.", input = currentApi.baseUrl)
                 else {
                     showNotice("Command failed: ${friendlyError(t)}")
                     onFailure()
@@ -1044,7 +1053,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val currentApi = api ?: return
         viewModelScope.launch {
             safeCall { currentApi.runSessionShell(sid, command) }.onFailure { t ->
-                if (t.isUnauthorized()) forceDisconnect("Your session expired. Paste a fresh pairing link to reconnect.", input = currentApi.baseUrl)
+                if (t.isUnauthorized()) forceDisconnect("This phone is no longer connected. Scan a new code.", input = currentApi.baseUrl)
                 else {
                     showNotice("Shell command failed: ${friendlyError(t)}")
                     onFailure()
@@ -1058,7 +1067,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val currentApi = api ?: return
         viewModelScope.launch {
             safeCall { currentApi.interrupt(sid) }.onFailure { t ->
-                if (t.isUnauthorized()) forceDisconnect("Your session expired. Paste a fresh pairing link to reconnect.", input = currentApi.baseUrl)
+                if (t.isUnauthorized()) forceDisconnect("This phone is no longer connected. Scan a new code.", input = currentApi.baseUrl)
                 else showNotice("Couldn't stop: ${friendlyError(t)}")
             }
         }
@@ -1069,7 +1078,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { s -> s.copy(permissions = s.permissions.filterNot { it.id == request.id }) }
         viewModelScope.launch {
             safeCall { currentApi.replyPermission(request.sessionID, request.id, decision) }.onFailure { t ->
-                if (t.isUnauthorized()) forceDisconnect("Your session expired. Paste a fresh pairing link to reconnect.", input = currentApi.baseUrl)
+                if (t.isUnauthorized()) forceDisconnect("This phone is no longer connected. Scan a new code.", input = currentApi.baseUrl)
                 else {
                     showNotice("Permission reply failed: ${friendlyError(t)}")
                     refreshPending()
@@ -1085,7 +1094,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update { s -> s.copy(forms = s.forms.filterNot { it.id == form.id }) }
                 onResult(true)
             }.onFailure { t ->
-                if (t.isUnauthorized()) forceDisconnect("Your session expired. Paste a fresh pairing link to reconnect.", input = currentApi.baseUrl)
+                if (t.isUnauthorized()) forceDisconnect("This phone is no longer connected. Scan a new code.", input = currentApi.baseUrl)
                 else showNotice("Couldn't submit answer: ${friendlyError(t)}")
                 onResult(false)
             }
@@ -1105,7 +1114,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             safeCall { currentApi.switchAgent(sid, agentId) }.onFailure { t ->
-                if (t.isUnauthorized()) forceDisconnect("Your session expired. Paste a fresh pairing link to reconnect.", input = currentApi.baseUrl)
+                if (t.isUnauthorized()) forceDisconnect("This phone is no longer connected. Scan a new code.", input = currentApi.baseUrl)
                 else {
                     showNotice("Couldn't switch agent: ${friendlyError(t)}")
                     _state.update { s -> s.copy(currentAgentId = current.currentAgentId) }
@@ -1127,7 +1136,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             safeCall { currentApi.switchModel(sid, model) }.onFailure { t ->
-                if (t.isUnauthorized()) forceDisconnect("Your session expired. Paste a fresh pairing link to reconnect.", input = currentApi.baseUrl)
+                if (t.isUnauthorized()) forceDisconnect("This phone is no longer connected. Scan a new code.", input = currentApi.baseUrl)
                 else {
                     showNotice("Couldn't switch model: ${friendlyError(t)}")
                     _state.update { s -> s.copy(currentModel = current.currentModel) }
@@ -1139,11 +1148,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // ------------------------------------------------------------------ data helpers for sheets
 
     suspend fun loadDiff(): Result<List<dev.gunsweat.remoteagent.data.DiffFileInfo>> {
-        val sid = _state.value.selectedSessionId ?: return Result.failure(IOException("No session selected"))
+        val sid = _state.value.selectedSessionId ?: return Result.failure(IOException("No chat is open"))
         val currentApi = api ?: return Result.failure(IOException("Not connected"))
         val result = safeCall { currentApi.diff(sid) }
         result.exceptionOrNull()?.takeIf { it.isUnauthorized() }?.let {
-            forceDisconnect("Your session expired. Paste a fresh pairing link to reconnect.", input = currentApi.baseUrl)
+            forceDisconnect("This phone is no longer connected. Scan a new code.", input = currentApi.baseUrl)
         }
         return result.map { it.data }
     }
@@ -1153,7 +1162,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val currentApi = api ?: return Result.failure(IOException("Not connected"))
         val result = safeCall { currentApi.listFiles(directory, path) }
         result.exceptionOrNull()?.takeIf { it.isUnauthorized() }?.let {
-            forceDisconnect("Your session expired. Paste a fresh pairing link to reconnect.", input = currentApi.baseUrl)
+            forceDisconnect("This phone is no longer connected. Scan a new code.", input = currentApi.baseUrl)
         }
         return result
     }
@@ -1163,7 +1172,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val currentApi = api ?: return Result.failure(IOException("Not connected"))
         val result = safeCall { currentApi.readFile(directory, relativePath) }
         result.exceptionOrNull()?.takeIf { it.isUnauthorized() }?.let {
-            forceDisconnect("Your session expired. Paste a fresh pairing link to reconnect.", input = currentApi.baseUrl)
+            forceDisconnect("This phone is no longer connected. Scan a new code.", input = currentApi.baseUrl)
         }
         return result
     }

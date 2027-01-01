@@ -68,17 +68,11 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
+/** A message that is shown on its own. Answers of agents are drawn in ChatItems.kt. */
 @Composable
-fun MessageItem(
-    message: MessageDto,
-    modelNames: Map<String, String>,
-    agentNames: Map<String, String>,
-    isStreaming: Boolean,
-    modifier: Modifier = Modifier,
-) {
+fun MessageItem(message: MessageDto, modifier: Modifier = Modifier) {
     when (message.type) {
         "user" -> UserMessage(message, modifier)
-        "assistant" -> AssistantMessage(message, modelNames, agentNames, isStreaming, modifier)
         "shell" -> ShellMessage(message, modifier)
         "system", "synthetic", "skill" -> NoticeMessage(message, modifier)
         "compaction" -> CompactionMessage(message, modifier)
@@ -90,38 +84,29 @@ fun MessageItem(
 
 @Composable
 private fun UserMessage(message: MessageDto, modifier: Modifier = Modifier) {
-    val ext = AppColors.extended
-    val clipboard = LocalClipboardManager.current
-    var copied by remember { mutableStateOf(false) }
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(1500)
-            copied = false
-        }
-    }
+    val scheme = MaterialTheme.colorScheme
+    var expanded by remember(message.id) { mutableStateOf(false) }
+    var long by remember(message.id) { mutableStateOf(false) }
     Column(
-        modifier = modifier.fillMaxWidth().padding(start = 44.dp, end = 12.dp, top = 6.dp, bottom = 4.dp),
+        modifier = modifier.fillMaxWidth().padding(start = 56.dp, end = 16.dp, top = 18.dp, bottom = 10.dp),
         horizontalAlignment = Alignment.End,
     ) {
         Surface(
-            color = ext.userBubble,
-            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp),
-            border = BorderStroke(1.dp, ext.userBubbleBorder),
+            color = AppColors.extended.userBubble,
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp),
         ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (message.files.isNotEmpty()) {
-                    message.files.forEach { file ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(AppIcons.Attach, contentDescription = null, modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = file.name ?: file.uri?.take(48) ?: "Attachment",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                message.files.forEach { file ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(AppIcons.Attach, contentDescription = null, modifier = Modifier.size(15.dp), tint = scheme.primary)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = file.name ?: "Attachment",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = scheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
                 if (!message.text.isNullOrBlank()) {
@@ -129,223 +114,19 @@ private fun UserMessage(message: MessageDto, modifier: Modifier = Modifier) {
                         Text(
                             text = message.text.orEmpty(),
                             style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp, end = 2.dp)) {
-            if (message.time.created > 0) {
-                Text(
-                    text = Format.relativeTime(message.time.created),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                )
-                Spacer(Modifier.width(4.dp))
-            }
-            IconButton(
-                onClick = {
-                    clipboard.setText(AnnotatedString(message.text.orEmpty()))
-                    copied = true
-                },
-                modifier = Modifier.size(26.dp),
-            ) {
-                Icon(
-                    imageVector = if (copied) Icons.Default.Check else AppIcons.Copy,
-                    contentDescription = "Copy message",
-                    tint = if (copied) ext.success else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                    modifier = Modifier.size(13.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AssistantMessage(
-    message: MessageDto,
-    modelNames: Map<String, String>,
-    agentNames: Map<String, String>,
-    isStreaming: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val ext = AppColors.extended
-    val agentLabel = message.agent?.let { agentNames[it] ?: it.replaceFirstChar { ch -> ch.uppercase() } } ?: "Assistant"
-    val modelLabel = message.model?.let { ref -> modelNames["${ref.providerID}/${ref.id}"] ?: ref.id } ?: ""
-    Column(modifier = modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(26.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(ext.assistantAvatar),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = ">_",
-                    color = ext.assistantAvatarText,
-                    fontFamily = AppColors.mono,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 9.sp,
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = agentLabel,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                    )
-                    if (modelLabel.isNotBlank()) {
-                        Text(
-                            text = "  $modelLabel",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                            maxLines = 1,
+                            color = scheme.onSurface,
+                            maxLines = if (expanded) Int.MAX_VALUE else 12,
                             overflow = TextOverflow.Ellipsis,
+                            onTextLayout = { if (it.hasVisualOverflow) long = true },
                         )
                     }
                 }
-            }
-            if (isStreaming) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(12.dp),
-                    strokeWidth = 1.7.dp,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(Modifier.width(6.dp))
-            }
-            val meta = buildList {
-                if (!message.cost.isNullOrZero()) add(Format.cost(message.cost ?: 0.0))
-                if (message.time.created > 0) add(Format.relativeTime(message.time.completed ?: message.time.created))
-            }.joinToString(" · ")
-            if (meta.isNotBlank()) {
-                Text(text = meta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f))
-            }
-        }
-        Column(modifier = Modifier.padding(start = 34.dp, top = 8.dp)) {
-            if (message.content.isEmpty() && message.error == null && message.retry == null) {
-                if (isStreaming) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.7.dp, color = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Thinking…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-            message.content.forEachIndexed { index, part ->
-                when (part.type) {
-                    "reasoning" -> ReasoningBlock(part, message, index)
-                    "text" -> if (!part.text.isNullOrBlank()) {
-                        MarkdownView(text = part.text.orEmpty().trim('\n'))
-                    }
-                    "tool" -> ToolCard(part, message, index)
-                }
-                if (index != message.content.lastIndex) Spacer(Modifier.size(8.dp))
-            }
-            message.retry?.let { retry ->
-                Spacer(Modifier.size(8.dp))
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = ext.warningContainer,
-                    border = BorderStroke(1.dp, ext.warning.copy(alpha = 0.35f)),
-                ) {
-                    Row(modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.7.dp, color = ext.warning)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "Retrying (attempt ${retry.attempt})" + (retry.error?.message?.let { " · ${Format.firstLine(it, 100)}" } ?: ""),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ext.warning,
-                        )
-                    }
-                }
-            }
-            message.error?.let { error ->
-                Spacer(Modifier.size(8.dp))
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
-                ) {
-                    Row(modifier = Modifier.padding(11.dp), verticalAlignment = Alignment.Top) {
-                        Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Column {
-                            Text("Response failed", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onErrorContainer)
-                            if (error.message.isNotBlank()) {
-                                Spacer(Modifier.size(2.dp))
-                                SelectionContainer {
-                                    Text(error.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if (message.finish == "length") {
-                Spacer(Modifier.size(6.dp))
-                Text("Response hit the output limit.", style = MaterialTheme.typography.labelSmall, color = ext.warning)
-            }
-        }
-    }
-}
-
-private fun Double?.isNullOrZero(): Boolean = this == null || this == 0.0
-
-@Composable
-private fun ReasoningBlock(part: ContentPartDto, message: MessageDto, index: Int) {
-    val ext = AppColors.extended
-    val completed = part.time?.completed
-    val live = completed == null
-    var expanded by remember(message.id, index) { mutableStateOf(live) }
-    val durationMs = if (completed != null && part.time?.created != null) completed - part.time.created!! else null
-    val title = when {
-        live -> "Thinking…"
-        durationMs != null && durationMs > 0 -> "Thought for ${Format.duration(durationMs)}"
-        else -> "Thought"
-    }
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = ext.reasoningBackground,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Column(modifier = Modifier.clickable { expanded = !expanded }.padding(horizontal = 11.dp, vertical = 9.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(AppIcons.Lightbulb, contentDescription = null, tint = ext.warning, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(7.dp))
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                if (live) {
-                    CircularProgressIndicator(modifier = Modifier.size(11.dp), strokeWidth = 1.6.dp, color = ext.warning)
-                    Spacer(Modifier.width(8.dp))
-                }
-                Icon(
-                    imageVector = AppIcons.ChevronDown,
-                    contentDescription = if (expanded) "Collapse thinking" else "Expand thinking",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(17.dp).rotate(if (expanded) 180f else 0f),
-                )
-            }
-            if (expanded && !part.text.isNullOrBlank()) {
-                Spacer(Modifier.size(8.dp))
-                SelectionContainer {
+                if (long) {
                     Text(
-                        text = part.text.orEmpty(),
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontSize = 13.5.sp,
-                            lineHeight = 20.5.sp,
-                            fontStyle = FontStyle.Italic,
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = if (expanded) "Show less" else "Show more",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = scheme.primary,
+                        modifier = Modifier.clickable { expanded = !expanded }.padding(vertical = 4.dp),
                     )
                 }
             }
@@ -353,94 +134,8 @@ private fun ReasoningBlock(part: ContentPartDto, message: MessageDto, index: Int
     }
 }
 
-private fun toolBorderColor(status: String, ext: dev.gunsweat.remoteagent.ui.theme.ExtendedColors, scheme: androidx.compose.material3.ColorScheme): Color = when (status) {
-    "error" -> scheme.error.copy(alpha = 0.45f)
-    "running", "streaming" -> scheme.primary.copy(alpha = 0.35f)
-    else -> scheme.outlineVariant
-}
-
-private fun toolStatusLabel(status: String): String = when (status) {
-    "streaming" -> "Preparing"
-    "running" -> "Running"
-    "completed" -> "Done"
-    "error" -> "Failed"
-    else -> status.replaceFirstChar { it.uppercase() }
-}
-
 @Composable
-private fun ToolCard(part: ContentPartDto, message: MessageDto, index: Int) {
-    val ext = AppColors.extended
-    val scheme = MaterialTheme.colorScheme
-    val state = part.state
-    val status = state?.status ?: "running"
-    val key = part.id ?: "idx_$index"
-    var expanded by remember(message.id, key) { mutableStateOf(false) }
-    val summary = remember(part.state?.input, part.state?.status, part.name) { ToolFormat.summary(part) }
-    val displayName = remember(part.name) { ToolFormat.displayName(part.name.orEmpty()) }
-    val duration = if (part.time?.completed != null && part.time.created != null) part.time.completed!! - part.time.created!! else null
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(13.dp),
-        color = ext.toolBackground,
-        border = BorderStroke(1.dp, toolBorderColor(status, ext, scheme)),
-    ) {
-        Column(modifier = Modifier.clickable { expanded = !expanded }) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(ext.toolHeader)
-                    .padding(start = 11.dp, end = 7.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                when (status) {
-                    "streaming", "running" -> CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 1.9.dp, color = scheme.primary)
-                    "error" -> Icon(Icons.Default.Warning, contentDescription = null, tint = scheme.error, modifier = Modifier.size(17.dp))
-                    else -> Icon(Icons.Default.CheckCircle, contentDescription = null, tint = ext.success, modifier = Modifier.size(17.dp))
-                }
-                Spacer(Modifier.width(9.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(text = displayName, style = MaterialTheme.typography.titleSmall, color = scheme.onSurface, maxLines = 1)
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = toolStatusLabel(status) + (duration?.let { " · ${Format.duration(it)}" } ?: ""),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = when (status) {
-                                "error" -> scheme.error
-                                "streaming", "running" -> scheme.primary
-                                else -> scheme.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                        )
-                    }
-                    if (summary.isNotBlank() && expanded.not()) {
-                        Text(
-                            text = summary,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = AppColors.mono, fontSize = 11.5.sp, lineHeight = 16.sp),
-                            color = scheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                Icon(
-                    imageVector = AppIcons.ChevronDown,
-                    contentDescription = if (expanded) "Collapse tool details" else "Expand tool details",
-                    tint = scheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp).rotate(if (expanded) 180f else 0f),
-                )
-            }
-            if (expanded && state != null) {
-                HorizontalDivider(color = scheme.outlineVariant)
-                ToolDetails(part = part, state = state)
-            }
-        }
-    }
-}
-
-@Composable
-private fun ToolDetails(part: ContentPartDto, state: ToolStateDto) {
+internal fun ToolDetails(part: ContentPartDto, state: ToolStateDto) {
     val ext = AppColors.extended
     val scheme = MaterialTheme.colorScheme
     val input = state.input
@@ -610,7 +305,7 @@ private fun ShellMessage(message: MessageDto, modifier: Modifier = Modifier) {
     val running = message.status == "running"
     val failed = message.status == "timeout" || message.status == "killed" || (message.exit.asStringOrNull()?.toIntOrNull() ?: 0) != 0
     Surface(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 46.dp, vertical = 6.dp),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
         shape = RoundedCornerShape(13.dp),
         color = ext.toolBackground,
         border = BorderStroke(1.dp, if (failed) scheme.error.copy(alpha = 0.4f) else scheme.outlineVariant),
@@ -704,7 +399,7 @@ private fun CompactionMessage(message: MessageDto, modifier: Modifier = Modifier
     val ext = AppColors.extended
     val running = message.status == "running"
     val failed = message.status == "failed"
-    var expanded by remember(message.id) { mutableStateOf(!running) }
+    var expanded by remember(message.id) { mutableStateOf(false) }
     Surface(
         modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp),
         shape = RoundedCornerShape(12.dp),

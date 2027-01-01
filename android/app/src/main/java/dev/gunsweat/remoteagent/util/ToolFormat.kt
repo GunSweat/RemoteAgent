@@ -43,7 +43,7 @@ object ToolFormat {
         "skill" -> "Skill"
         "list", "ls" -> "List"
         "lsp", "diagnostics" -> "Diagnostics"
-        else -> name.replace('_', ' ').replaceFirstChar { it.uppercase() }.ifEmpty { "Tool" }
+        else -> name.substringAfterLast("__").replace('_', ' ').replaceFirstChar { it.uppercase() }.ifEmpty { "Tool" }
     }
 
     fun summary(part: ContentPartDto): String {
