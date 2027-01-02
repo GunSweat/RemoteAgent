@@ -129,8 +129,12 @@ pub fn home() -> PathBuf {
     dirs::home_dir().expect("no home directory")
 }
 
+/// Tests set REMOTEAGENT_DATA, never XDG_DATA_HOME: Claude Code inherits that one and moves its own install there.
 fn data_dir() -> Result<PathBuf> {
-    let dir = dirs::data_local_dir().context("no data directory")?.join("remoteagent");
+    let dir = match std::env::var_os("REMOTEAGENT_DATA") {
+        Some(dir) => dir.into(),
+        None => dirs::data_local_dir().context("no data directory")?.join("remoteagent"),
+    };
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
 }
