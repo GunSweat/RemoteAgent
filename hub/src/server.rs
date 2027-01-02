@@ -98,6 +98,8 @@ fn events(hub: Arc<Hub>, device: String) -> Response {
 
 async fn route(hub: Arc<Hub>, request: Request, path: &str) -> Result<Response, Fail> {
     let method = request.method().clone();
+    // Apps that know Codex say so. Older ones would offer its models for OpenCode chats.
+    let knows_codex = request.headers().get("x-agents").and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(',').any(|a| a == "codex"));
     let full = request.uri().path_and_query().map_or(path, |p| p.as_str()).to_string();
     let query: HashMap<String, String> = request
         .uri()
@@ -168,7 +170,9 @@ async fn route(hub: Arc<Hub>, request: Request, path: &str) -> Result<Response, 
         ["model"] if get => {
             let mut all = loaded(&hub, &full).await;
             all.extend(MODELS.iter().map(|(id, name)| json!({ "id": id, "modelID": id, "providerID": PROVIDER, "name": name })));
-            all.extend(hub.codex.models().await);
+            if knows_codex {
+                all.extend(hub.codex.models().await);
+            }
             return Ok(ok(json!({ "data": all })));
         }
         ["command"] if get => return Ok(ok(json!({ "data": loaded(&hub, &full).await }))),

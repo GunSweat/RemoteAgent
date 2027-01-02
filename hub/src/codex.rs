@@ -47,6 +47,10 @@ pub const MODES: [(&str, &str, &str, &str, &str); 4] = [
 const CALL: Duration = Duration::from_secs(60);
 /// How long a list of chats is good for. The app asks for it several times in a row.
 const FRESH: Duration = Duration::from_secs(2);
+/// How long the phone waits for a new list before it gets the old one.
+const PATIENCE: Duration = Duration::from_secs(3);
+/// How long a Codex that failed is left alone.
+const BACK_OFF: Duration = Duration::from_secs(30);
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -57,7 +61,10 @@ struct Prefs {
 
 /// A question that waits for an answer from the phone.
 struct Ask {
+    /// The chat the phone shows it in.
     chat: String,
+    /// Who asked: the chat itself, or a helper it started.
+    thread: String,
     info: Value,
     form: bool,
     /// The app server's own request, and how to answer it.
@@ -79,7 +86,8 @@ struct Inner {
     threads: HashMap<String, Value>,
     /// New chats without a message yet. Codex does not list those.
     drafts: HashMap<String, Value>,
-    listed: Option<Instant>,
+    /// Until when the list of chats is good.
+    fresh_until: Option<Instant>,
     /// Chats the running app server has open.
     loaded: HashSet<String>,
     /// Turns running now, with their ID once known.
@@ -132,6 +140,8 @@ pub struct Codex {
     prefs_file: PathBuf,
     bus: Bus,
     server: tokio::sync::Mutex<Option<Arc<Server>>>,
+    /// One list of chats is fetched at a time.
+    listing: tokio::sync::Mutex<()>,
     inner: Mutex<Inner>,
 }
 
@@ -144,6 +154,7 @@ impl Codex {
             prefs_file,
             bus,
             server: Default::default(),
+            listing: Default::default(),
             inner: Mutex::new(Inner { prefs, ..Default::default() }),
         })
     }
@@ -217,7 +228,7 @@ impl Codex {
     }
 
     /// Handles one line from the app server. Returns what to answer at once.
-    fn received(&self, pending: &Pending, message: Value) -> Option<Value> {
+    fn received(self: &Arc<Self>, pending: &Pending, message: Value) -> Option<Value> {
         match (message["method"].as_str(), message.get("id")) {
             // An answer to something asked here.
             (None, Some(id)) => {
@@ -229,13 +240,47 @@ impl Codex {
                 }
                 None
             }
-            (Some(method), Some(id)) => self.asked(method, id, &message["params"]),
+            (Some(method), Some(id)) => {
+                let thread = message["params"]["threadId"].as_str().unwrap_or("").to_string();
+                if thread.is_empty() || self.inner.lock().unwrap().loaded.contains(&thread) {
+                    return self.asked(method, id, &message["params"], &thread);
+                }
+                // A helper of one of the chats. Finding which takes a question of our own,
+                // so this cannot wait here.
+                let (codex, method, id) = (self.clone(), method.to_string(), id.clone());
+                let params = message["params"].clone();
+                tokio::spawn(async move {
+                    let answer = match codex.chat_of(&thread).await {
+                        Some(chat) => codex.asked(&method, &id, &params, &chat),
+                        None => Some(json!({ "id": id, "error": { "code": -32601, "message": "No chat to ask in" } })),
+                    };
+                    if let Some(answer) = answer
+                        && let Ok(server) = codex.server().await
+                    {
+                        server.send(answer);
+                    }
+                });
+                None
+            }
             (Some(method), None) => {
                 self.notified(method, &message["params"]);
                 None
             }
             (None, None) => None,
         }
+    }
+
+    /// The chat that started a helper, possibly through other helpers.
+    async fn chat_of(self: &Arc<Self>, thread: &str) -> Option<String> {
+        let mut current = thread.to_string();
+        for _ in 0..5 {
+            let read = self.call("thread/read", json!({ "threadId": current })).await.ok()?;
+            current = read["thread"]["parentThreadId"].as_str()?.to_string();
+            if self.inner.lock().unwrap().loaded.contains(&current) {
+                return Some(current);
+            }
+        }
+        None
     }
 
     /// The app server ended: nothing runs any more.
@@ -266,6 +311,23 @@ impl Codex {
         };
         let mut inner = self.inner.lock().unwrap();
         let turn = params["turnId"].as_str().unwrap_or("");
+        // Helpers report too. Their steps are not part of any chat on the phone.
+        if !inner.loaded.contains(chat) {
+            match method {
+                "item/started" => {
+                    if let Some(id) = params["item"]["id"].as_str() {
+                        inner.items.insert((chat.into(), id.into()), params["item"].clone());
+                    }
+                }
+                "turn/completed" => {
+                    inner.items.retain(|(c, _), _| c != chat);
+                    self.drop_asks_of(&mut inner, chat);
+                }
+                "serverRequest/resolved" => self.resolved(&mut inner, chat, &params["requestId"]),
+                _ => {}
+            }
+            return;
+        }
         match method {
             "turn/started" => {
                 let id = params["turn"]["id"].as_str().map(str::to_string);
@@ -277,11 +339,8 @@ impl Codex {
                 inner.running.remove(chat);
                 inner.items.retain(|(c, _), _| c != chat);
                 inner.started.retain(|(c, _)| c != chat);
-                inner.listed = None;
-                let asks: Vec<String> = inner.asks.iter().filter(|(_, a)| a.chat == chat).map(|(id, _)| id.clone()).collect();
-                for ask in asks {
-                    self.drop_ask(&mut inner, &ask);
-                }
+                inner.fresh_until = None;
+                self.drop_asks_of(&mut inner, chat);
                 match params["turn"]["status"].as_str() {
                     Some("interrupted") => self.emit(chat, "session.execution.interrupted", json!({})),
                     Some("failed") => {
@@ -350,18 +409,24 @@ impl Codex {
                 }
                 self.emit(chat, "session.renamed", json!({ "title": name }));
             }
-            "serverRequest/resolved" => {
-                let over: Vec<String> = inner
-                    .asks
-                    .iter()
-                    .filter(|(_, a)| a.chat == chat && a.request == params["requestId"])
-                    .map(|(id, _)| id.clone())
-                    .collect();
-                for ask in over {
-                    self.drop_ask(&mut inner, &ask);
-                }
-            }
+            "serverRequest/resolved" => self.resolved(&mut inner, chat, &params["requestId"]),
             _ => {}
+        }
+    }
+
+    /// Questions nobody waits for any more.
+    fn drop_asks_of(&self, inner: &mut Inner, thread: &str) {
+        let over: Vec<String> = inner.asks.iter().filter(|(_, a)| a.thread == thread).map(|(id, _)| id.clone()).collect();
+        for ask in over {
+            self.drop_ask(inner, &ask);
+        }
+    }
+
+    fn resolved(&self, inner: &mut Inner, thread: &str, request: &Value) {
+        let over: Vec<String> =
+            inner.asks.iter().filter(|(_, a)| a.thread == thread && a.request == *request).map(|(id, _)| id.clone()).collect();
+        for ask in over {
+            self.drop_ask(inner, &ask);
         }
     }
 
@@ -369,14 +434,14 @@ impl Codex {
         self.emit(chat, "session.step.started", json!({ "assistantMessageID": message, "agent": PROVIDER }));
     }
 
-    /// Codex wants to do something, or asks the user something.
-    fn asked(&self, method: &str, request: &Value, params: &Value) -> Option<Value> {
+    /// Codex wants to do something, or asks the user something. `chat` is where to show it.
+    fn asked(&self, method: &str, request: &Value, params: &Value, chat: &str) -> Option<Value> {
         let refuse = || Some(json!({ "id": request, "error": { "code": -32601, "message": "RemoteAgent cannot answer this" } }));
         // Questions from tools that are not built for this are turned down.
         if method == "mcpServer/elicitation/request" {
             return Some(json!({ "id": request, "result": { "action": "decline", "content": null, "_meta": null } }));
         }
-        let Some(chat) = params["threadId"].as_str() else {
+        let Some(thread) = params["threadId"].as_str() else {
             return refuse();
         };
         let id = format!("{PREFIX}{}", uuid::Uuid::new_v4());
@@ -385,33 +450,22 @@ impl Codex {
         let reason = params["reason"].clone();
         let (info, form, kind) = match method {
             "item/commandExecution/requestApproval" => {
-                let command = unwrapped(params["command"].as_str().unwrap_or(""));
-                let mut input = json!({ "command": command });
-                let folder = inner.threads.get(chat).or_else(|| inner.drafts.get(chat)).map(|t| t["cwd"].clone());
-                // Only worth showing when it is not the chat's own folder.
-                if params["cwd"].is_string() && folder.is_some_and(|f| f != params["cwd"]) {
-                    input["folder"] = params["cwd"].clone();
-                }
-                if let Some(host) = params["networkApprovalContext"]["host"].as_str() {
-                    input["network"] = json!(host);
-                }
+                let folder = inner.threads.get(chat).or_else(|| inner.drafts.get(chat)).and_then(|t| t["cwd"].as_str());
+                let (lines, input) = command_request(params, folder);
                 let always = params["availableDecisions"].as_array().is_none_or(|d| d.iter().any(|d| d == "acceptForSession"));
-                (permission(&id, &session, "Command", &reason, &input, always), false, Kind::Command)
+                (shown(&id, &session, "Command", &reason, &input, lines, always), false, Kind::Command)
             }
             "item/fileChange/requestApproval" => {
-                let item = params["itemId"].as_str().and_then(|i| inner.items.get(&(chat.to_string(), i.to_string())));
+                let item = params["itemId"].as_str().and_then(|i| inner.items.get(&(thread.to_string(), i.to_string())));
                 let changes = item.map(|i| i["changes"].clone()).unwrap_or_else(|| json!([]));
-                let paths: Vec<&str> = changes.as_array().into_iter().flatten().filter_map(|c| c["path"].as_str()).collect();
-                let mut input = json!({ "path": paths.join("\n"), "changes": changes });
-                if params["grantRoot"].is_string() {
-                    input["allowsWritingIn"] = params["grantRoot"].clone();
-                }
-                (permission(&id, &session, "Change files", &reason, &input, true), false, Kind::FileChange)
+                let (lines, input) = change_request(&changes, params["grantRoot"].as_str());
+                (shown(&id, &session, "Change files", &reason, &input, lines, true), false, Kind::FileChange)
             }
             "item/permissions/requestApproval" => {
                 let wanted = params["permissions"].clone();
                 let input = json!({ "permissions": wanted });
-                (permission(&id, &session, "More permissions", &reason, &input, true), false, Kind::Permissions(wanted))
+                let lines = vec![serde_json::to_string_pretty(&wanted).unwrap_or_default()];
+                (shown(&id, &session, "More permissions", &reason, &input, lines, true), false, Kind::Permissions(wanted))
             }
             "item/tool/requestUserInput" => {
                 let info = json!({ "id": id, "sessionID": session, "title": "Codex has a question", "fields": fields(&params["questions"]) });
@@ -421,7 +475,7 @@ impl Codex {
         };
         let mut info = info;
         info["created"] = json!(now());
-        inner.asks.insert(id, Ask { chat: chat.into(), info: info.clone(), form, request: request.clone(), kind });
+        inner.asks.insert(id, Ask { chat: chat.into(), thread: thread.into(), info: info.clone(), form, request: request.clone(), kind });
         if form {
             self.bus.emit("form.created", json!({ "form": info }));
         } else {
@@ -448,28 +502,45 @@ impl Codex {
         if !self.available() {
             return Vec::new();
         }
-        let fresh = self.inner.lock().unwrap().listed.is_some_and(|at| at.elapsed() < FRESH);
-        if !fresh {
-            let params = json!({ "limit": 100, "sortKey": "updated_at", "sourceKinds": ["cli", "vscode", "appServer"] });
-            match self.call("thread/list", params).await {
-                Ok(result) => {
-                    let mut inner = self.inner.lock().unwrap();
-                    inner.threads = result["data"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|t| t["parentThreadId"].is_null() && t["preview"].as_str().is_some_and(|p| !p.is_empty()))
-                        .filter_map(|t| Some((t["id"].as_str()?.to_string(), t.clone())))
-                        .collect();
-                    let Inner { threads, drafts, .. } = &mut *inner;
-                    drafts.retain(|id, _| !threads.contains_key(id));
-                    inner.listed = Some(Instant::now());
-                }
-                Err(e) => tracing::warn!("Codex chats: {}", e.1),
-            }
+        if !self.is_fresh() {
+            let codex = self.clone();
+            // Left to finish by itself when it takes long; the next list has it.
+            let _ = tokio::time::timeout(PATIENCE, tokio::spawn(async move { codex.refresh().await })).await;
         }
         let inner = self.inner.lock().unwrap();
         inner.threads.keys().chain(inner.drafts.keys()).filter_map(|id| info(&inner, id)).collect()
+    }
+
+    fn is_fresh(&self) -> bool {
+        self.inner.lock().unwrap().fresh_until.is_some_and(|until| Instant::now() < until)
+    }
+
+    async fn refresh(self: Arc<Self>) {
+        let _one = self.listing.lock().await;
+        if self.is_fresh() {
+            return;
+        }
+        let params = json!({ "limit": 100, "sortKey": "updated_at", "sourceKinds": ["cli", "vscode", "appServer"] });
+        let result = self.call("thread/list", params).await;
+        let mut inner = self.inner.lock().unwrap();
+        match result {
+            Ok(result) => {
+                inner.threads = result["data"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|t| t["parentThreadId"].is_null() && t["preview"].as_str().is_some_and(|p| !p.is_empty()))
+                    .filter_map(|t| Some((t["id"].as_str()?.to_string(), t.clone())))
+                    .collect();
+                let Inner { threads, drafts, .. } = &mut *inner;
+                drafts.retain(|id, _| !threads.contains_key(id));
+                inner.fresh_until = Some(Instant::now() + FRESH);
+            }
+            Err(e) => {
+                tracing::warn!("Codex chats: {}", e.1);
+                inner.fresh_until = Some(Instant::now() + BACK_OFF);
+            }
+        }
     }
 
     pub async fn info(self: &Arc<Self>, id: &str) -> Result<Value, Fail> {
@@ -521,18 +592,22 @@ impl Codex {
         if !known.is_empty() {
             return known;
         }
-        let Ok(result) = self.call("model/list", json!({})).await else {
-            return Vec::new();
-        };
-        let models: Vec<Value> = result["data"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|m| m["hidden"] != true)
-            .map(|m| json!({ "id": m["model"], "modelID": m["model"], "providerID": PROVIDER, "name": m["displayName"] }))
-            .collect();
-        self.inner.lock().unwrap().models = models.clone();
-        models
+        let codex = self.clone();
+        let fetch = tokio::spawn(async move {
+            let Ok(result) = codex.call("model/list", json!({})).await else {
+                return Vec::new();
+            };
+            let models: Vec<Value> = result["data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|m| m["hidden"] != true)
+                .map(|m| json!({ "id": m["model"], "modelID": m["model"], "providerID": PROVIDER, "name": m["displayName"] }))
+                .collect();
+            codex.inner.lock().unwrap().models = models.clone();
+            models
+        });
+        tokio::time::timeout(PATIENCE, fetch).await.ok().and_then(Result::ok).unwrap_or_default()
     }
 
     // ------------------------------------------------------------------ changes from the phone
@@ -590,6 +665,10 @@ impl Codex {
             return Err(Fail(400, "Unknown mode".into()));
         }
         let mut inner = self.inner.lock().unwrap();
+        // The turn that runs would go on as before, whatever the phone then shows.
+        if inner.running.contains_key(id) {
+            return Err(Fail(409, "Codex is working. Stop it or wait, then change the mode".into()));
+        }
         inner.prefs.modes.insert(id.into(), mode.into());
         self.save(&inner.prefs)?;
         self.emit(id, "session.agent.selected", json!({ "agent": format!("{MODE}{mode}") }));
@@ -735,6 +814,60 @@ fn info(inner: &Inner, id: &str) -> Option<Value> {
         "terminal": false,
         "writable": true,
     }))
+}
+
+/// A permission request. The app's card shows `lines` and nothing else of the input, so they
+/// have to say everything that is being allowed.
+fn shown(id: &str, session: &str, action: &str, reason: &Value, input: &Value, lines: Vec<String>, always: bool) -> Value {
+    let mut info = permission(id, session, action, reason, input, always);
+    info["resources"] = json!(lines);
+    info
+}
+
+/// A command, and where it runs or what it reaches if that is not plain.
+fn command_request(params: &Value, chat_folder: Option<&str>) -> (Vec<String>, Value) {
+    let command = unwrapped(params["command"].as_str().unwrap_or(""));
+    let (mut lines, mut input) = (Vec::new(), json!({}));
+    if !command.is_empty() {
+        lines.push(command.to_string());
+        input["command"] = json!(command);
+    }
+    if let Some(folder) = params["cwd"].as_str().filter(|f| chat_folder != Some(*f)) {
+        lines.push(format!("In folder: {folder}"));
+        input["folder"] = json!(folder);
+    }
+    if let Some(host) = params["networkApprovalContext"]["host"].as_str() {
+        lines.push(format!("Network access: {host}"));
+        input["network"] = json!(host);
+    }
+    (lines, input)
+}
+
+/// What would happen to which file, with the differences.
+fn change_request(changes: &Value, root: Option<&str>) -> (Vec<String>, Value) {
+    let mut lines = Vec::new();
+    if let Some(root) = root {
+        lines.push(format!("Allows writing anywhere in: {root}"));
+    }
+    for change in changes.as_array().into_iter().flatten() {
+        let path = change["path"].as_str().unwrap_or("");
+        let what = match change["kind"]["type"].as_str() {
+            Some("add") => "New file",
+            Some("delete") => "DELETE",
+            _ => "Change",
+        };
+        let moved = change["kind"]["move_path"].as_str().map_or_else(String::new, |to| format!(" and move to {to}"));
+        let diff = output(&change["diff"]);
+        lines.push(format!("{what}{moved}: {path}\n{diff}"));
+    }
+    if changes.as_array().is_none_or(Vec::is_empty) {
+        lines.push("Codex did not say which files".into());
+    }
+    let mut input = json!({ "changes": changes });
+    if let Some(root) = root {
+        input["allowsWritingIn"] = json!(root);
+    }
+    (lines, input)
 }
 
 /// `/bin/bash -lc 'ls'` as `ls`, when that loses nothing.
@@ -948,6 +1081,23 @@ mod tests {
         let wanted = Kind::Permissions(json!({ "network": { "enabled": true }, "fileSystem": null }));
         assert_eq!(decision_reply(&wanted, "reject"), json!({ "permissions": {}, "scope": "turn" }));
         assert_eq!(decision_reply(&wanted, "always"), json!({ "permissions": { "network": { "enabled": true } }, "scope": "session" }));
+    }
+
+    #[test]
+    fn a_question_says_everything_it_allows() {
+        let (lines, _) = command_request(&json!({ "command": "rm -rf build", "cwd": "/other" }), Some("/project"));
+        assert_eq!(lines, ["rm -rf build", "In folder: /other"]);
+        let (lines, _) = command_request(&json!({ "cwd": "/p", "networkApprovalContext": { "host": "example.com" } }), Some("/p"));
+        assert_eq!(lines, ["Network access: example.com"]);
+        let (lines, _) = command_request(&json!({ "command": "ls", "cwd": "/p" }), None);
+        assert_eq!(lines, ["ls", "In folder: /p"]);
+
+        let changes = json!([
+            { "path": "a", "kind": { "type": "delete" }, "diff": "-x" },
+            { "path": "b", "kind": { "type": "update", "move_path": "c" }, "diff": "+y" },
+        ]);
+        let (lines, _) = change_request(&changes, Some("/"));
+        assert_eq!(lines, ["Allows writing anywhere in: /", "DELETE: a\n-x", "Change and move to c: b\n+y"]);
     }
 
     #[test]

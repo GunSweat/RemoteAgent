@@ -99,6 +99,8 @@ class OpenCodeApi(
     private fun authorized(builder: Request.Builder): Request.Builder {
         authHeader?.let { builder.header("Authorization", it) }
         builder.header("Accept", "application/json, */*")
+        // Tells the computer which agents' models this version can keep apart.
+        builder.header("X-Agents", "codex")
         return builder
     }
 
