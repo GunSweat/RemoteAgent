@@ -58,6 +58,21 @@ class AlertRulesTest {
     }
 
     @Test
+    fun noAllowButtonWhenSomethingOfTheRequestIsNotShown() {
+        assertEquals(false, permissionEvent("""{"command":"ls","dangerouslyDisableSandbox":true}""").canAllow)
+        assertEquals(false, permissionEvent("""{"path":"/a","recursive":true}""", "/a").canAllow)
+        assertEquals(false, permissionEvent("""{"path":"/a","pattern":"secret"}""", "/a").canAllow)
+        // Notes about the command change nothing about what it does.
+        assertEquals(true, permissionEvent("""{"command":"ls","description":"List files","timeout":5000}""").canAllow)
+    }
+
+    @Test
+    fun noAllowButtonWhenAPopUpWouldCutTheRequestOff() {
+        assertEquals(false, permissionEvent(resource = "x".repeat(100), metadata = "null").canAllow)
+        assertEquals(false, permissionEvent(resource = "ls\\nrm a", metadata = "null").canAllow)
+    }
+
+    @Test
     fun anAnswerElsewhereRemovesTheAlert() {
         permissionEvent()
         assertEquals(listOf("ask:p1"), cancelled(event("permission.replied", """{"requestID":"p1","sessionID":"s1"}""")))

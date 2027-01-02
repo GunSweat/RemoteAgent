@@ -26,11 +26,11 @@ sealed interface AlertAction {
     data class Cancel(val key: String) : AlertAction
 }
 
-private const val MAX_TEXT = 200
-private const val MAX_LINES = 5
+/** A pop-up alert shows about two lines and cuts off the rest. */
+private const val MAX_TEXT = 80
 
-/** Fields that change a file. The alert only shows the file's name, not these. */
-private val hidden = setOf("content", "old_string", "new_string", "edits", "new_source", "diff", "patch")
+/** Fields that only describe a request. Leaving them out hides nothing it does. */
+private val harmless = setOf("description", "timeout")
 
 /** Decides which events are worth an alert. Knows nothing about Android. */
 class AlertRules {
@@ -107,9 +107,11 @@ class AlertRules {
         val detail = request.resources.joinToString("\n")
         val text = "${request.action}: $detail"
         val input = request.metadata.asObjectOrNull()
-        val complete = detail.isNotBlank() && text.length <= MAX_TEXT && text.lines().size <= MAX_LINES &&
+        val complete = detail.isNotBlank() && text.length <= MAX_TEXT && '\n' !in text &&
             // Only "input" means an older Claude Code cut the request short.
-            input?.keys != setOf("input") && input?.keys.orEmpty().none { it in hidden }
+            input?.keys != setOf("input") &&
+            // Everything else the request says has to be in the text.
+            input.orEmpty().all { (key, value) -> key in harmless || value.asStringOrNull() in request.resources }
         return listOf(AlertAction.Show(Alert("ask:${request.id}", AlertKind.PERMISSION, request.sessionID, text, request.id, complete)))
     }
 

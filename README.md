@@ -101,7 +101,7 @@ Instead of logging in you can set `ANTHROPIC_API_KEY`, or `CLAUDE_CODE_OAUTH_TOK
 
 Turn on **Alerts** in the menu of the chat list (Android). The phone then tells you when an agent needs permission,
 asks a question, finishes or fails, even while the app is closed. A permission alert has **Allow** and **Deny**.
-Allow needs an unlocked phone and is left out when the alert cannot show the whole request.
+Allow needs an unlocked phone and is only there for short requests that the alert shows completely.
 
 - Android shows a permanent "Listening for your agents" notice, and listening uses some battery.
 - Alerts come from the computer you are connected to. After a phone restart, open the app once.
