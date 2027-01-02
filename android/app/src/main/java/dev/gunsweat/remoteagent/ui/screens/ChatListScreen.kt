@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.gunsweat.remoteagent.platform.rememberAlertsSwitch
 import dev.gunsweat.remoteagent.data.AppUiState
 import dev.gunsweat.remoteagent.data.SessionInfo
 import dev.gunsweat.remoteagent.data.ThemeMode
@@ -299,6 +300,8 @@ private fun ChatRow(
 @Composable
 private fun AppMenu(theme: ThemeMode, onCycleTheme: () -> Unit, onDisconnect: () -> Unit) {
     var open by remember { mutableStateOf(false) }
+    // Outside the menu, so the answer to the permission question is not lost when it closes.
+    val alerts = rememberAlertsSwitch()
     Box {
         IconButton(onClick = { open = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Menu") }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }, shape = RoundedCornerShape(16.dp)) {
@@ -308,6 +311,9 @@ private fun AppMenu(theme: ThemeMode, onCycleTheme: () -> Unit, onDisconnect: ()
                 ThemeMode.LIGHT -> "light"
             }
             DropdownMenuItem(text = { Text("Colours: $name") }, onClick = onCycleTheme)
+            if (alerts != null) {
+                DropdownMenuItem(text = { Text("Alerts: ${if (alerts.on) "on" else "off"}") }, onClick = alerts.toggle)
+            }
             DropdownMenuItem(text = { Text("Switch computer") }, onClick = { open = false; onDisconnect() })
         }
     }

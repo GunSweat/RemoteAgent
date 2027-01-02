@@ -35,6 +35,12 @@ fun rememberFilePicker(onPick: (PickedFile) -> Unit): () -> Unit = {
     }
 }
 
+class AlertsSwitch(val on: Boolean, val toggle: () -> Unit)
+
+/** The PC app has no alerts. */
+@Composable
+fun rememberAlertsSwitch(): AlertsSwitch? = null
+
 /** There are no system bars to colour. */
 @Composable
 fun SystemBars(dark: Boolean) = Unit

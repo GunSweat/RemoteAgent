@@ -76,6 +76,19 @@ class SecureStore(context: Context) {
         prefs.edit().putString(KEY_THEME, mode.name).apply()
     }
 
+    fun alertsEnabled(): Boolean = prefs.getBoolean(KEY_ALERTS, false)
+
+    fun setAlertsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ALERTS, enabled).apply()
+    }
+
+    /** The computer the alerts come from, or null after disconnecting. */
+    fun alertsTarget(): String? = prefs.getString(KEY_ALERTS_TARGET, null)
+
+    fun setAlertsTarget(baseUrl: String?) {
+        prefs.edit().putString(KEY_ALERTS_TARGET, baseUrl).apply()
+    }
+
     private fun secretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
@@ -121,6 +134,8 @@ class SecureStore(context: Context) {
         private const val IV_BYTES = 12
         private const val KEY_RECENTS = "recents_v1"
         private const val KEY_THEME = "theme_mode"
+        private const val KEY_ALERTS = "alerts"
+        private const val KEY_ALERTS_TARGET = "alerts_target"
         private const val MAX_RECENTS = 8
     }
 }

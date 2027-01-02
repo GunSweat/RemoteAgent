@@ -83,6 +83,7 @@ class AppViewModel(private val store: SecureStore) : ViewModel() {
     private var messagesJob: Job? = null
     private var olderJob: Job? = null
     private var foreground = true
+    private var pendingChat: Pair<String, String>? = null
     private var sessionGeneration = 0L
     private var started = false
 
@@ -216,6 +217,8 @@ class AppViewModel(private val store: SecureStore) : ViewModel() {
             }
             refreshAll()
             startStream()
+            pendingChat?.let { (url, session) -> if (url == baseUrl) openSession(session) }
+            pendingChat = null
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -232,6 +235,11 @@ class AppViewModel(private val store: SecureStore) : ViewModel() {
             }
             _state.update { it.copy(connecting = false, booting = false, connectError = message) }
         }
+    }
+
+    /** Opens a chat of that computer, now or as soon as the app has connected to it. */
+    fun openWhenConnected(baseUrl: String, sessionId: String) {
+        if (api?.baseUrl == baseUrl) openSession(sessionId) else pendingChat = baseUrl to sessionId
     }
 
     fun disconnect() {

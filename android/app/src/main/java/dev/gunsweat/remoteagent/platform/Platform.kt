@@ -1,19 +1,29 @@
 package dev.gunsweat.remoteagent.platform
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.view.WindowCompat
+import dev.gunsweat.remoteagent.data.SecureStore
+import dev.gunsweat.remoteagent.notify.AlertService
 import java.io.InputStream
 
 /** A file chosen to be attached. [size] is -1 if unknown. */
@@ -46,6 +56,38 @@ private fun Context.describe(uri: Uri): PickedFile {
         }
     }
     return PickedFile(name, size, contentResolver.getType(uri) ?: "application/octet-stream") { contentResolver.openInputStream(uri) }
+}
+
+/** The switch for notifications. */
+class AlertsSwitch(val on: Boolean, val toggle: () -> Unit)
+
+/** Null where there are no alerts. */
+@Composable
+fun rememberAlertsSwitch(): AlertsSwitch? {
+    val context = LocalContext.current.applicationContext
+    val store = remember { SecureStore(context) }
+    var on by remember { mutableStateOf(store.alertsEnabled()) }
+    fun set(value: Boolean) {
+        on = value
+        store.setAlertsEnabled(value)
+        AlertService.sync(context)
+    }
+    fun openSettings() = context.startActivity(
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+    )
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) set(true) else openSettings()
+    }
+    return AlertsSwitch(on) {
+        when {
+            on -> set(false)
+            NotificationManagerCompat.from(context).areNotificationsEnabled() -> set(true)
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            else -> openSettings()
+        }
+    }
 }
 
 /** Dark icons on a light app and the other way round. */

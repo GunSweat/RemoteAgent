@@ -97,6 +97,17 @@ folder, see [compose.yaml](compose.yaml)). To update, pull and run `docker compo
 Instead of logging in you can set `ANTHROPIC_API_KEY`, or `CLAUDE_CODE_OAUTH_TOKEN` from
 `claude setup-token`. Without Docker, `remoteagent host claude --workspace <folder>` does the same.
 
+## Alerts
+
+Turn on **Alerts** in the menu of the chat list (Android). The phone then tells you when an agent needs permission,
+asks a question, finishes or fails, even while the app is closed. A permission alert has **Allow** and **Deny**.
+Allow needs an unlocked phone and is left out when the alert cannot show the whole request.
+
+- Android shows a permanent "Listening for your agents" notice, and listening uses some battery.
+- Alerts come from the computer you are connected to. After a phone restart, open the app once.
+- Each kind of alert can be silenced in the phone's notification settings.
+- Chats in a plain `claude` terminal: questions are not sent to the phone, and a turn that ended in an error is reported as finished.
+
 ## Commands
 
 | Command                   | What it does                                            |

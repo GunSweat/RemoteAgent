@@ -29,7 +29,7 @@ kotlin {
         kotlin.srcDir("../app/src/main/java")
         kotlin.srcDir(buildConfig)
         // What only works on Android. The PC has its own in src/main/kotlin.
-        kotlin.exclude("**/MainActivity.kt", "**/data/SecureStore.kt", "**/platform/Platform.kt", "**/ui/screens/ScannerScreen.kt")
+        kotlin.exclude("**/MainActivity.kt", "**/data/SecureStore.kt", "**/platform/Platform.kt", "**/ui/screens/ScannerScreen.kt", "**/notify/**")
     }
 }
 

@@ -65,6 +65,8 @@ class OpenCodeApi(
     val baseUrl: String,
     private val credential: String? = null,
     private val http: OkHttpClient = defaultHttpClient(),
+    /** How long the event stream may stay silent before it counts as dead. 0 waits for ever. */
+    eventReadTimeoutSeconds: Long = 0,
 ) {
     @PublishedApi
     internal val json: Json = Json {
@@ -79,7 +81,7 @@ class OpenCodeApi(
         Credentials.basic("opencode", it, Charsets.UTF_8)
     }
     private val sseClient: OkHttpClient = http.newBuilder()
-        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .readTimeout(eventReadTimeoutSeconds, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
