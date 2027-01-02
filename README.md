@@ -3,12 +3,12 @@
 The chats of all your coding agents in one app, on your phone or another PC. Read along live, answer, and approve or
 refuse what an agent wants to do, wherever you are.
 
-| Agent       | Status  |
-| ----------- | ------- |
-| OpenCode    | works   |
-| Claude Code | works   |
-| Codex CLI   | new     |
-| Gemini CLI  | planned |
+| Agent       | Status   |
+| ----------- | -------- |
+| OpenCode    | works    |
+| Claude Code | works    |
+| Codex CLI   | untested |
+| Gemini CLI  | planned  |
 
 RemoteAgent has two parts: a small program on your computer (`hub/`, Rust) and the app for
 Android (`android/app`) and for Linux and Windows PCs (`android/desktop`). Both apps are built from
@@ -144,7 +144,7 @@ its chats appear in the app and new ones can be started there. RemoteAgent talks
   an open terminal shows up when you open the chat again. Do not write from the phone into a chat that
   is open in a terminal, the two do not know of each other.
 - Renaming and archiving change the chat in Codex too.
-- New: tested with Codex 0.180 and a stand-in for the model, not yet with a real account.
+- **Untested with real Codex.** It was only run with Codex 0.180 and a stand-in for the model, never with a real account.
 
 ## How safe is it?
 
