@@ -904,7 +904,7 @@ fn info(inner: &Inner, id: &str) -> Option<Value> {
     }))
 }
 
-fn permission(id: &str, session: &str, tool: &str, description: &Value, input: &Value, always: bool) -> Value {
+pub(crate) fn permission(id: &str, session: &str, tool: &str, description: &Value, input: &Value, always: bool) -> Value {
     let detail = ["command", "file_path", "path", "url", "pattern", "query", "plan", "input"].iter().find_map(|k| input[*k].as_str());
     let detail = detail.map_or_else(|| input.to_string(), str::to_string);
     json!({

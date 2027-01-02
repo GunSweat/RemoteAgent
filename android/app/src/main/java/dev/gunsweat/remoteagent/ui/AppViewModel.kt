@@ -915,10 +915,10 @@ class AppViewModel(private val store: SecureStore) : ViewModel() {
         val currentApi = api ?: return onResult(false)
         viewModelScope.launch {
             safeCall {
-                // A Claude Code mode is set after the chat exists.
-                val mode = agent.takeIf { it.startsWith("claude:") }
-                val created = currentApi.createSession(null, if (mode != null) "claude" else agent, model, directory).data
-                // Claude Code chats take their model separately.
+                // A Claude Code or Codex mode is set after the chat exists.
+                val mode = agent.takeIf { it.startsWith("claude:") || it.startsWith("codex:") }
+                val created = currentApi.createSession(null, mode?.substringBefore(':') ?: agent, model, directory).data
+                // Claude Code and Codex chats take their model separately.
                 if (model != null && !created.isOpenCode) currentApi.switchModel(created.id, model)
                 if (mode != null) currentApi.switchAgent(created.id, mode)
                 created.copy(model = model ?: created.model, agent = mode ?: created.agent)

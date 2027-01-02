@@ -27,6 +27,18 @@ pub fn claude() -> PathBuf {
     places.find(|file| file.is_file()).unwrap_or_else(|| "claude".into())
 }
 
+/// Codex, if it is installed.
+pub fn codex() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("REMOTEAGENT_CODEX") {
+        return Some(path.into());
+    }
+    let names: &[&str] = if cfg!(windows) { &["codex.exe", "codex.cmd"] } else { &["codex"] };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let folders: Vec<PathBuf> = std::env::split_paths(&path).chain([crate::home().join(".local").join("bin")]).collect();
+    let mut places = names.iter().flat_map(|name| folders.iter().map(move |folder| folder.join(name)));
+    places.find(|file| file.is_file())
+}
+
 #[cfg(unix)]
 mod imp {
     use std::{fs, os::unix::fs::{OpenOptionsExt, PermissionsExt}, os::unix::process::CommandExt, path::Path};

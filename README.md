@@ -7,7 +7,7 @@ refuse what an agent wants to do, wherever you are.
 | ----------- | ------- |
 | OpenCode    | works   |
 | Claude Code | works   |
-| Codex CLI   | planned |
+| Codex CLI   | new     |
 | Gemini CLI  | planned |
 
 RemoteAgent has two parts: a small program on your computer (`hub/`, Rust) and the app for
@@ -132,6 +132,19 @@ Allow needs an unlocked phone and is only there for short requests that the aler
   asks for a confirmation at the start.
 - Renaming or archiving a chat on the phone only changes it in the app. Claude Code's own files are
   never changed by RemoteAgent.
+
+## Codex chats
+
+If `codex` is installed on the computer (set `REMOTEAGENT_CODEX` if it is not on the `PATH`),
+its chats appear in the app and new ones can be started there. RemoteAgent talks to
+`codex app-server`, with your own Codex login and settings.
+
+- **Mode:** Ask first, Auto, Read only or Full access. Without a choice your Codex settings apply.
+- You can read and continue chats that were started in a terminal, but **not live**: what happens in
+  an open terminal shows up when you open the chat again. Do not write from the phone into a chat that
+  is open in a terminal, the two do not know of each other.
+- Renaming and archiving change the chat in Codex too.
+- New: tested with Codex 0.180 and a stand-in for the model, not yet with a real account.
 
 ## How safe is it?
 

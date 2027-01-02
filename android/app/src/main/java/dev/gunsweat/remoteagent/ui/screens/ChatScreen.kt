@@ -73,6 +73,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.gunsweat.remoteagent.data.agentSource
 import dev.gunsweat.remoteagent.data.AppUiState
 import dev.gunsweat.remoteagent.data.CommandInfo
 import dev.gunsweat.remoteagent.data.FormInfo
@@ -137,7 +138,12 @@ fun ChatScreen(
         state.models.firstOrNull { it.id == ref.id && it.providerID == ref.providerID }?.name?.ifBlank { null } ?: ref.id
     } ?: "Standard model"
     val modes = state.agents.filter {
-        if (openCode) !it.hidden && it.mode != "subagent" && it.id != "claude" else it.source == "claude-code" && it.id.startsWith("claude:")
+        if (openCode) {
+            !it.hidden && it.mode != "subagent" && it.id != "claude"
+        } else {
+            // Their modes are named "claude:auto", "codex:auto" and so on.
+            it.source == session?.source && ':' in it.id
+        }
     }
     val modeName = state.currentAgentId?.let { id -> state.agents.firstOrNull { it.id == id }?.name?.ifBlank { null } ?: id } ?: "Mode"
 
@@ -469,7 +475,7 @@ fun ChatScreen(
         showAgentPicker = false
     }
     if (showModelPicker) ModelPicker(
-        models = state.models.filter { (it.providerID == "claude-code") != openCode },
+        models = state.models.filter { agentSource(it.providerID) == (session?.source ?: "opencode") },
         current = currentModel,
         onDismiss = { showModelPicker = false },
     ) {

@@ -124,6 +124,7 @@ data class ExtendedColors(
     val gradientStart: Color,
     val gradientEnd: Color,
     val claude: Color,
+    val codex: Color,
     val openCode: Color,
 )
 
@@ -162,6 +163,7 @@ private val DarkExtended = ExtendedColors(
     gradientStart = Color(0xFF0B0F14),
     gradientEnd = Color(0xFF0F1B24),
     claude = Color(0xFFC8643F),
+    codex = Color(0xFF2E8B74),
     openCode = Color(0xFF2F74C8),
 )
 
@@ -200,6 +202,7 @@ private val LightExtended = ExtendedColors(
     gradientStart = Color(0xFFF4F6F9),
     gradientEnd = Color(0xFFE8F1FB),
     claude = Color(0xFFD2693F),
+    codex = Color(0xFF17705A),
     openCode = Color(0xFF1565C0),
 )
 

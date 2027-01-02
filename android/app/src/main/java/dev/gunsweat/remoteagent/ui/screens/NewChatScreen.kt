@@ -54,6 +54,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.gunsweat.remoteagent.data.agentSource
 import dev.gunsweat.remoteagent.data.AppUiState
 import dev.gunsweat.remoteagent.data.ModelRef
 import dev.gunsweat.remoteagent.ui.components.AgentMark
@@ -76,6 +77,7 @@ fun NewChatScreen(
     val modes = remember(state.agents) { state.agents.filter { !it.hidden && it.mode != "subagent" && it.id != "claude" } }
     val sources = buildList {
         if (state.agents.any { it.id == "claude" }) add("claude-code" to "Claude Code")
+        if (state.agents.any { it.id == "codex" }) add("codex" to "Codex")
         if (modes.isNotEmpty()) add("opencode" to "OpenCode")
     }
 
@@ -89,6 +91,11 @@ fun NewChatScreen(
     var claudeMode by rememberSaveable {
         mutableStateOf(state.sessions.filter { it.source == "claude-code" }.maxByOrNull { it.time.updated }?.agent?.takeIf { it != "claude:bypassPermissions" })
     }
+    val codexModes = remember(state.agents) { state.agents.filter { it.id.startsWith("codex:") } }
+    // The same for Codex and its mode without checks.
+    var codexMode by rememberSaveable {
+        mutableStateOf(state.sessions.filter { it.source == "codex" }.maxByOrNull { it.time.updated }?.agent?.takeIf { it != "codex:full" })
+    }
     var projectId by rememberSaveable { mutableStateOf(startProject ?: last?.projectID) }
     val project = projects.firstOrNull { it.id == projectId } ?: projects.firstOrNull()
     var model by remember(source) { mutableStateOf<ModelRef?>(null) }
@@ -99,7 +106,7 @@ fun NewChatScreen(
     LaunchedEffect(Unit) { focus.requestFocus() }
     BackHandler(enabled = !busy, onBack = onClose)
 
-    val models = state.models.filter { (it.providerID == "claude-code") == (source == "claude-code") }
+    val models = state.models.filter { agentSource(it.providerID) == source }
     Box(modifier = Modifier.fillMaxSize().background(scheme.background).systemBarsPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
         Column(modifier = Modifier.widthIn(max = 640.dp).fillMaxSize()) {
             Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -156,6 +163,11 @@ fun NewChatScreen(
                         claudeModes.forEach { FilterChip(selected = it.id == claudeMode, onClick = { claudeMode = it.id }, label = { Text(it.name) }) }
                     }
                 }
+                if (source == "codex" && codexModes.isNotEmpty()) {
+                    Row(modifier = Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        codexModes.forEach { FilterChip(selected = it.id == codexMode, onClick = { codexMode = it.id }, label = { Text(it.name) }) }
+                    }
+                }
                 Label("Project")
                 Choice(
                     title = project?.label ?: "No project found",
@@ -174,7 +186,11 @@ fun NewChatScreen(
                 onClick = {
                     val folder = project?.canonical ?: return@Button
                     busy = true
-                    val agent = if (source == "claude-code") claudeMode ?: "claude" else currentMode.orEmpty()
+                    val agent = when (source) {
+                        "claude-code" -> claudeMode ?: "claude"
+                        "codex" -> codexMode ?: "codex"
+                        else -> currentMode.orEmpty()
+                    }
                     onStart(folder, agent, model, text.trim()) { started -> if (!started) busy = false }
                 },
                 enabled = !busy && project != null && source != null && text.isNotBlank(),

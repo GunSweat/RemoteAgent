@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.gunsweat.remoteagent.data.agentSource
 import dev.gunsweat.remoteagent.data.AgentInfo
 import dev.gunsweat.remoteagent.data.ModelInfo
 import dev.gunsweat.remoteagent.data.ModelRef
@@ -184,7 +185,7 @@ fun ModelPicker(models: List<ModelInfo>, current: ModelRef?, onDismiss: () -> Un
         empty = if (models.isEmpty()) "The models are still loading" else "No model found",
     ) { model ->
         val same = model.id == current?.id && model.providerID == current.providerID
-        PickerRow(model.name.ifBlank { model.id }, if (model.providerID == "claude-code") "" else model.providerID, same) { onPick(model.ref()) }
+        PickerRow(model.name.ifBlank { model.id }, if (agentSource(model.providerID) != "opencode") "" else model.providerID, same) { onPick(model.ref()) }
         val variants = model.variants.map { it.id }.filter { it.isNotBlank() }
         if (variants.isNotEmpty()) {
             Row(

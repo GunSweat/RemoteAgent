@@ -4,6 +4,7 @@ mod addon;
 mod auth;
 mod channel;
 mod claude;
+mod codex;
 mod control;
 mod opencode;
 mod server;
@@ -115,6 +116,7 @@ pub struct Hub {
     pub bus: Bus,
     pub opencode: opencode::OpenCode,
     pub claude: Arc<claude::Claude>,
+    pub codex: Arc<codex::Codex>,
     pub address: tokio::sync::watch::Sender<Option<String>>,
     pub stop: tokio::sync::Notify,
     /// Set on a central server: the folder with its projects.
@@ -178,6 +180,7 @@ async fn main() -> Result<()> {
             println!("Address      {}", s["address"].as_str().unwrap_or("not ready yet"));
             println!("OpenCode     {}", yes("opencode"));
             println!("Claude Code  {} chats, {} open in a terminal", s["claudeChats"], s["claudeOpen"]);
+            println!("Codex        {}", if s["codex"] == true { "installed" } else { "not installed" });
             println!("Phones       {}", s["devices"]);
             Ok(())
         }
@@ -256,6 +259,7 @@ async fn run(port: u16, no_tunnel: bool, public_url: Option<String>, workspace: 
         auth: auth::Auth::load(&data)?,
         opencode: opencode::OpenCode::new(),
         claude: claude::Claude::new(&data, bus.clone())?,
+        codex: codex::Codex::new(&data, bus.clone()),
         bus,
         address: tokio::sync::watch::channel(None).0,
         stop: tokio::sync::Notify::new(),
@@ -289,6 +293,7 @@ async fn run(port: u16, no_tunnel: bool, public_url: Option<String>, workspace: 
         _ = hub.stop.notified() => tracing::info!("stopped with `remoteagent stop`"),
     }
     hub.claude.stop_all().await;
+    hub.codex.stop_all().await;
     system::cleanup();
     Ok(())
 }

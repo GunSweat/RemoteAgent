@@ -78,7 +78,7 @@ data class SessionInfo(
     val title: String? = null,
     val location: LocationRef? = null,
     val subpath: String? = null,
-    /** Which program the chat belongs to: "opencode" or "claude-code". */
+    /** Which program the chat belongs to: "opencode", "claude-code" or "codex". */
     val source: String = "opencode",
     /** Open in a terminal on the computer right now. */
     val terminal: Boolean = false,
@@ -89,6 +89,7 @@ data class SessionInfo(
         get() = when (source) {
             "opencode" -> "OpenCode"
             "claude-code" -> "Claude Code"
+            "codex" -> "Codex"
             else -> source
         }
 }
@@ -404,3 +405,9 @@ data class ApiErrorBody(
     @SerialName("_tag") val tag: String? = null,
     val error: ApiErrorBody? = null,
 )
+
+/**
+ * The agent a model or mode belongs to. Claude Code and Codex name themselves;
+ * everything else is a model provider of OpenCode.
+ */
+fun agentSource(provider: String): String = if (provider == "claude-code" || provider == "codex") provider else "opencode"

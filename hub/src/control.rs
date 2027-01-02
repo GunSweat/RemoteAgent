@@ -79,6 +79,7 @@ async fn answer(stream: Local, hub: Arc<Hub>) -> Result<()> {
                 "opencode": hub.opencode.running().await,
                 "claudeChats": chats,
                 "claudeOpen": open,
+                "codex": hub.codex.available(),
                 "devices": hub.auth.devices().len(),
             })
         }

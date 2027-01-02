@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use tokio_stream::wrappers::{BroadcastStream, IntervalStream};
 
 use crate::{
-    Hub, system,
+    Hub, codex, system,
     claude::{Fail, MODE, MODES, PREFIX},
     transcript::PROVIDER,
 };
@@ -128,6 +128,7 @@ async fn route(hub: Arc<Hub>, request: Request, path: &str) -> Result<Response, 
                 session["source"] = json!("opencode");
             }
             all.extend(hub.claude.list().into_iter().map(|s| complete(s, &projects)));
+            all.extend(hub.codex.list().await.into_iter().map(|s| complete(s, &projects)));
             all.sort_by_key(|s| std::cmp::Reverse(s["time"]["updated"].as_f64().unwrap_or(0.0) as u64));
             return Ok(ok(json!({ "data": all, "cursor": {} })));
         }
@@ -136,9 +137,15 @@ async fn route(hub: Arc<Hub>, request: Request, path: &str) -> Result<Response, 
             let session = hub.claude.create(folder, json["title"].as_str())?;
             return Ok(ok(json!({ "data": complete(session, &projects(&hub).await) })));
         }
+        ["session"] if method == Method::POST && json["agent"] == "codex" => {
+            let folder = json["location"]["directory"].as_str().unwrap_or("");
+            let session = hub.codex.create(folder, json["title"].as_str()).await?;
+            return Ok(ok(json!({ "data": complete(session, &projects(&hub).await) })));
+        }
         ["session", "active"] if get => {
             let mut active = hub.opencode.get(&full).await.ok().and_then(|v| v["data"].as_object().cloned()).unwrap_or_default();
-            active.extend(hub.claude.active().into_iter().map(|id| (id, json!({ "type": "running" }))));
+            let running = hub.claude.active().into_iter().chain(hub.codex.active());
+            active.extend(running.map(|id| (id, json!({ "type": "running" }))));
             return Ok(ok(json!({ "data": active })));
         }
         ["agent"] if get => {
@@ -148,18 +155,32 @@ async fn route(hub: Arc<Hub>, request: Request, path: &str) -> Result<Response, 
                 // "subagent" keeps them out of the pickers of app versions that do not know them.
                 json!({ "id": format!("{MODE}{id}"), "name": name, "description": description, "mode": "subagent", "source": PROVIDER })
             }));
+            if hub.codex.available() {
+                // Also "subagent", so that older apps do not take Codex for an OpenCode mode.
+                let source = codex::PROVIDER;
+                all.push(json!({ "id": "codex", "name": "Codex", "description": "Starts a Codex chat in this folder", "mode": "subagent", "source": source }));
+                all.extend(codex::MODES.iter().map(|(id, name, description, ..)| {
+                    json!({ "id": format!("{}{id}", codex::MODE), "name": name, "description": description, "mode": "subagent", "source": source })
+                }));
+            }
             return Ok(ok(json!({ "data": all })));
         }
         ["model"] if get => {
             let mut all = loaded(&hub, &full).await;
             all.extend(MODELS.iter().map(|(id, name)| json!({ "id": id, "modelID": id, "providerID": PROVIDER, "name": name })));
+            all.extend(hub.codex.models().await);
             return Ok(ok(json!({ "data": all })));
         }
         ["command"] if get => return Ok(ok(json!({ "data": loaded(&hub, &full).await }))),
         ["permission", "request"] | ["form"] if get => {
             let mut all = list(&hub, &full).await;
             all.extend(hub.claude.asks(parts[0] == "form", None));
+            all.extend(hub.codex.asks(parts[0] == "form", None));
             return Ok(ok(json!({ "data": all })));
+        }
+        ["session", id, rest @ ..] if id.starts_with(codex::PREFIX) => {
+            let id = id.trim_start_matches(codex::PREFIX);
+            return codex(&hub, &method, id, rest, &json, &query).await;
         }
         ["session", id, rest @ ..] if id.starts_with(PREFIX) => {
             let id = id.trim_start_matches(PREFIX);
@@ -203,11 +224,11 @@ async fn loaded(hub: &Hub, path: &str) -> Vec<Value> {
     Vec::new()
 }
 
-/// OpenCode's projects, plus the folders that only have Claude Code chats.
+/// OpenCode's projects, plus the folders that only have Claude Code or Codex chats.
 async fn projects(hub: &Hub) -> Vec<Value> {
     let mut all = hub.opencode.get("/api/project").await.ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
     let mut folders: HashMap<String, u64> = HashMap::new();
-    for session in hub.claude.list() {
+    for session in hub.claude.list().into_iter().chain(hub.codex.list().await) {
         let time = session["time"]["updated"].as_u64().unwrap_or(0);
         let last = folders.entry(session["location"]["directory"].as_str().unwrap_or("").into()).or_default();
         *last = time.max(*last);
@@ -284,5 +305,48 @@ async fn claude(hub: &Hub, method: &Method, id: &str, rest: &[&str], body: &Valu
         ("POST", ["form", ask, "reply"]) => claude.fill(ask, Some(&body["answer"])).and_then(|()| done()),
         ("DELETE", ["form", ask]) => claude.fill(ask, None).and_then(|()| done()),
         _ => Err(Fail(409, "This does not work with Claude Code chats".into())),
+    }
+}
+
+async fn codex(hub: &Hub, method: &Method, id: &str, rest: &[&str], body: &Value, query: &HashMap<String, String>) -> Result<Response, Fail> {
+    let codex = &hub.codex;
+    let session = codex.info(id).await?;
+    let done = || Ok(ok(json!({})));
+    match (method.as_str(), rest) {
+        ("GET", []) => Ok(ok(json!({ "data": complete(session, &projects(hub).await) }))),
+        ("PATCH", []) => {
+            if let Some(title) = body["title"].as_str().filter(|t| !t.trim().is_empty()) {
+                codex.rename(id, title).await?;
+            }
+            if body["archived"] == true {
+                codex.archive(id).await?;
+            }
+            done()
+        }
+        ("GET", ["message"]) => {
+            let limit = query.get("limit").and_then(|l| l.parse().ok()).unwrap_or(40);
+            Ok(ok(codex.messages(id, limit, query.get("cursor").map(String::as_str)).await?))
+        }
+        ("GET", ["permission"]) => Ok(ok(json!({ "data": codex.asks(false, Some(id)) }))),
+        ("GET", ["form"]) => Ok(ok(json!({ "data": codex.asks(true, Some(id)) }))),
+        ("GET", ["diff" | "inbox"]) => Ok(ok(json!({ "data": [] }))),
+        ("POST", ["prompt"]) => {
+            let text = body["text"].as_str().unwrap_or("");
+            let files = body["files"].as_array().cloned().unwrap_or_default();
+            if text.trim().is_empty() && files.is_empty() {
+                return Err(Fail(400, "The message is empty".into()));
+            }
+            Ok(ok(codex.prompt(id, text, &files).await?))
+        }
+        ("POST", ["interrupt"]) => codex.interrupt(id).await.and_then(|()| done()),
+        ("POST", ["agent"]) => {
+            let mode = body["agent"].as_str().and_then(|a| a.strip_prefix(codex::MODE)).unwrap_or("");
+            codex.set_mode(id, mode).and_then(|()| done())
+        }
+        ("POST", ["model"]) => codex.set_model(id, body["model"]["id"].as_str().unwrap_or("")).and_then(|()| done()),
+        ("POST", ["permission", ask, "reply"]) => codex.decide(ask, body["decision"].as_str().unwrap_or("")).await.and_then(|()| done()),
+        ("POST", ["form", ask, "reply"]) => codex.fill(ask, Some(&body["answer"])).await.and_then(|()| done()),
+        ("DELETE", ["form", ask]) => codex.fill(ask, None).await.and_then(|()| done()),
+        _ => Err(Fail(409, "This does not work with Codex chats".into())),
     }
 }
